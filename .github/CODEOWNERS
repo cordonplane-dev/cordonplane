@@ -1,0 +1,14 @@
+/gateway/app/core/ @laxmi2577
+/gateway/app/middleware/ @laxmi2577
+/gateway/app/policy/ @laxmi2577
+/gateway/app/proxy/ @laxmi2577
+/gateway/app/audit/ @laxmi2577
+/gateway/app/budget/ @laxmi2577
+/.github/ @laxmi2577
+
+/web/ @SANTOSHPAITAL
+/mcp-sandbox/ @SANTOSHPAITAL
+/evals/ @SANTOSHPAITAL
+/docs/contracts/ @SANTOSHPAITAL
+/gateway/app/pii/ @SANTOSHPAITAL
+/gateway/app/hitl/ @SANTOSHPAITAL
