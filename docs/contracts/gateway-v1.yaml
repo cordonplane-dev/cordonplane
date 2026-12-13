@@ -1,0 +1,178 @@
+openapi: 3.1.0
+info:
+  title: CordonPlane Gateway
+  version: 1.0.0
+paths:
+  /healthz:
+    get:
+      operationId: health
+      responses:
+        '200':
+          description: Gateway process is live.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, const: ok }
+  /readyz:
+    get:
+      operationId: readiness
+      responses:
+        '200':
+          description: Both dependencies are ready.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Readiness'
+                properties:
+                  database: { const: ok }
+                  redis: { const: ok }
+        '503':
+          description: At least one dependency is unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Readiness'
+                anyOf:
+                  - properties:
+                      database: { const: unavailable }
+                  - properties:
+                      redis: { const: unavailable }
+  /v1/mcp/invoke:
+    post:
+      operationId: invokeTool
+      summary: Evaluate policy and invoke a tool when authorized
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvokeRequest'
+      responses:
+        '200':
+          description: Execution completed and the result was screened for PII.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvokeResponse'
+        '202':
+          description: Policy allowed the request. Execution awaits human approval.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalHoldResponse'
+        '403':
+          description: Policy denied execution.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeniedResponse'
+        '422':
+          description: Invalid invocation request.
+components:
+  schemas:
+    Readiness:
+      type: object
+      required: [database, redis]
+      properties:
+        database: { type: string, enum: [ok, unavailable] }
+        redis: { type: string, enum: [ok, unavailable] }
+    InvokeRequest:
+      type: object
+      additionalProperties: false
+      required: [tenant_id, actor_id, actor_role, tool_name, arguments, environment, estimated_cost_usd]
+      properties:
+        tenant_id: { type: string, format: uuid }
+        actor_id: { type: string }
+        actor_role: { type: string }
+        tool_name: { type: string }
+        arguments: { type: object, additionalProperties: true }
+        environment: { type: string }
+        estimated_cost_usd: { type: number, minimum: 0 }
+    PolicyDecision:
+      type: object
+      additionalProperties: false
+      required: [effect, reason, evaluated_count]
+      properties:
+        effect: { type: string, enum: [allow, deny] }
+        matched_policy_id: { type: [string, 'null'], format: uuid }
+        matched_policy_name: { type: [string, 'null'] }
+        reason: { type: string }
+        evaluated_count: { type: integer, minimum: 0 }
+    PIIRedaction:
+      type: object
+      description: Counts by entity type, such as EMAIL_ADDRESS. An empty object means no replacements.
+      additionalProperties: { type: integer, minimum: 1 }
+    ApprovalHold:
+      type: object
+      additionalProperties: false
+      required: [approval_id, status, expires_at, reason]
+      properties:
+        approval_id: { type: string, format: uuid }
+        status: { type: string, const: pending }
+        expires_at: { type: string, format: date-time }
+        reason: { type: string }
+    InvocationDecision:
+      type: object
+      required: [audit_event_id, policy_decision, pii_redaction]
+      properties:
+        audit_event_id:
+          type: string
+          format: uuid
+          description: ID of the tenant's AuditEvent for this decision.
+        policy_decision:
+          $ref: '#/components/schemas/PolicyDecision'
+        pii_redaction:
+          $ref: '#/components/schemas/PIIRedaction'
+    InvokeResponse:
+      $ref: '#/components/schemas/InvocationDecision'
+      unevaluatedProperties: false
+      required: [result]
+      properties:
+        policy_decision:
+          properties:
+            effect: { const: allow }
+        result:
+          description: Tool output after redaction, in any JSON shape.
+    ApprovalHoldResponse:
+      $ref: '#/components/schemas/InvocationDecision'
+      unevaluatedProperties: false
+      required: [approval_hold]
+      properties:
+        policy_decision:
+          properties:
+            effect: { const: allow }
+        approval_hold:
+          $ref: '#/components/schemas/ApprovalHold'
+    DeniedResponse:
+      $ref: '#/components/schemas/InvocationDecision'
+      unevaluatedProperties: false
+      properties:
+        policy_decision:
+          properties:
+            effect: { const: deny }
+    Digest:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+    AuditEvent:
+      type: object
+      description: Tenant-scoped hash chain entry. The first event uses 64 zeroes for prev_hash.
+      additionalProperties: false
+      required: [id, tenant_id, seq, actor_id, tool_name, decision, payload_sha256, prev_hash, event_hash, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        seq: { type: integer, minimum: 1 }
+        actor_id: { type: string }
+        tool_name: { type: string }
+        decision: { type: string, enum: [allow, deny] }
+        payload_sha256:
+          $ref: '#/components/schemas/Digest'
+        prev_hash:
+          $ref: '#/components/schemas/Digest'
+        event_hash:
+          $ref: '#/components/schemas/Digest'
+          description: HMAC-SHA256 of the canonical event excluding event_hash.
+        created_at: { type: string, format: date-time }
