@@ -1,14 +1,11 @@
-import os
 from uuid import uuid4
 
 import pytest
-from dotenv import dotenv_values
 from sqlalchemy import text
-from sqlalchemy.engine import make_url
-from sqlalchemy.exc import ArgumentError, DBAPIError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.core.config import ENV_FILE, get_settings
+from app.core.config import get_settings
 from app.core.db import tenant_session
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -18,28 +15,6 @@ INSERT_AUDIT = text("""
         (id, tenant_id, seq, actor_id, tool_name, decision, payload_sha256, prev_hash, event_hash)
     VALUES (:id, :tenant, 1, 'fixture', 'lookup', 'allow', 'payload', 'genesis', 'event')
 """)
-
-
-def require_database():
-    url = os.environ.get("DATABASE_URL")
-    if url is None:
-        url = dotenv_values(ENV_FILE).get("DATABASE_URL")
-    try:
-        host = (make_url(url or "").host or "").lower()
-    except (ArgumentError, ValueError):
-        host = ""
-    if not host or any(
-        marker in host
-        for marker in (
-            "placeholder",
-            "your_",
-            "your-",
-            "example.",
-            ".invalid",
-            "<",
-        )
-    ):
-        pytest.skip("Live PostgreSQL URL missing or placeholder")
 
 
 async def assert_immutable(connection, event_id, sqlstate):
@@ -66,8 +41,7 @@ async def assert_visible(connection, tenants, expected):
         assert rows.all() == expected
 
 
-async def test_rls_isolation():
-    require_database()
+async def test_rls_isolation(require_database):
     settings = get_settings()
     admin = create_async_engine(
         settings.database_admin_url.get_secret_value(), hide_parameters=True

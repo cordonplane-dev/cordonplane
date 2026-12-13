@@ -1,0 +1,68 @@
+from collections.abc import Iterable
+
+from cel_expr_python import cel  # type: ignore[import-untyped]
+
+from app.policy.schemas import EvaluationContext, PolicyDecision, PolicyRule
+
+_ENV = cel.NewEnv(
+    variables={
+        "tenant_id": cel.Type.STRING,
+        "actor_id": cel.Type.STRING,
+        "actor_role": cel.Type.STRING,
+        "tool_name": cel.Type.STRING,
+        "arguments": cel.Type.Map(cel.Type.STRING, cel.Type.DYN),
+        "environment": cel.Type.STRING,
+        "estimated_cost_usd": cel.Type.DOUBLE,
+    }
+)
+
+
+def evaluate_policies(
+    rules: Iterable[PolicyRule], context: EvaluationContext
+) -> PolicyDecision:
+    ordered = sorted(
+        (rule for rule in rules if rule.enabled),
+        key=lambda rule: (rule.priority, rule.id),
+    )
+    data = context.model_dump(mode="json")
+    match = None
+    count = 0
+    for count, rule in enumerate(ordered, 1):
+        try:
+            expression = _ENV.compile(rule.cel_expression)
+        except Exception:  # noqa: BLE001 - Fail closed for all native CEL errors.
+            return PolicyDecision(
+                effect="deny", reason="cel_compile_error", evaluated_count=count
+            )
+        try:
+            result = expression.eval(data=data)
+            if result.type() != cel.Type.BOOL:
+                return PolicyDecision(
+                    effect="deny",
+                    reason="cel_non_boolean_or_runtime_error",
+                    evaluated_count=count,
+                )
+            matched = result.plain_value()
+        except Exception:  # noqa: BLE001 - Fail closed for all native CEL errors.
+            return PolicyDecision(
+                effect="deny", reason="cel_runtime_error", evaluated_count=count
+            )
+        if matched is True:
+            if rule.effect == "deny":
+                match = rule
+                break
+            if match is None:
+                match = rule
+    if match is None:
+        return PolicyDecision(
+            effect="deny",
+            reason="default_deny_no_matching_policy",
+            evaluated_count=count,
+        )
+    return PolicyDecision(
+        effect=match.effect,
+        matched_policy_id=match.id,
+        matched_policy_name=match.name,
+        reason="matched_" + match.effect,
+        evaluated_count=count,
+    )
