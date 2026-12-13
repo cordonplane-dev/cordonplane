@@ -1,0 +1,54 @@
+import shlex
+from functools import lru_cache
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ENV_FILE = Path(__file__).resolve().parents[3] / ".env"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=ENV_FILE,
+        env_file_encoding="utf-8-sig",
+        extra="ignore",
+        hide_input_in_errors=True,
+    )
+
+    app_env: str
+    database_url: SecretStr
+    database_admin_url: SecretStr
+    redis_url: SecretStr
+    redis_key_prefix: str = Field(min_length=1)
+    master_encryption_key: SecretStr
+    hmac_signing_secret: SecretStr
+    pii_spacy_model: str
+
+    @field_validator("redis_url", mode="before")
+    @classmethod
+    def redis_uri(cls, value: str | SecretStr) -> str:
+        uri = value.get_secret_value() if isinstance(value, SecretStr) else value
+        # Upstash also supplies a redis-cli snippet. Never execute shell input.
+        if uri.startswith("redis-cli "):
+            args = shlex.split(uri)
+            urls = [arg for arg in args if arg.startswith(("redis://", "rediss://"))]
+            if len(urls) != 1:
+                raise ValueError("Expected one Redis URI")
+            uri = urls[0]
+            if "--tls" in args or (urlsplit(uri).hostname or "").endswith(
+                ".upstash.io"
+            ):
+                uri = uri.replace("redis://", "rediss://", 1)
+        if (
+            urlsplit(uri).scheme not in {"redis", "rediss"}
+            or not urlsplit(uri).hostname
+        ):
+            raise ValueError("Invalid Redis URI")
+        return uri
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
