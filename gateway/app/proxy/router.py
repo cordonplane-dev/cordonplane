@@ -1,15 +1,20 @@
 from collections import Counter
+from datetime import timedelta
 from typing import Annotated, Literal
 from uuid import UUID
 
 import httpx
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, JsonValue, field_validator
 
 from app.audit.writer import append_audit_event
 from app.budget.enforcer import reserve
+from app.core.config import get_settings
+from app.hitl.schemas import ApprovalError
+from app.hitl.service import HITLGateService
 from app.middleware.auth import Principal
+from app.pii.redactor import PresidioPIIRedactor
 from app.policy.engine import evaluate_policies
 from app.policy.repository import fetch_enabled_policies
 from app.policy.schemas import EvaluationContext, PolicyDecision
@@ -17,12 +22,29 @@ from app.proxy import client
 from app.proxy.hooks import (
     ApprovalHold,
     HITLGateProtocol,
-    NoApproval,
-    NoRedaction,
     PIIRedactorProtocol,
 )
 
 router = APIRouter()
+
+
+def get_redactor() -> PresidioPIIRedactor:
+    return PresidioPIIRedactor(get_settings().pii_spacy_model)
+
+
+def get_gate(
+    request: Request,
+    redactor: Annotated[PIIRedactorProtocol, Depends(get_redactor)],
+    x_approval_id: Annotated[UUID | None, Header()] = None,
+) -> HITLGateService:
+    settings = get_settings()
+    return HITLGateService(
+        threshold_usd=settings.hitl_threshold_usd,
+        ttl=timedelta(minutes=settings.hitl_ttl_minutes),
+        request_id=request.state.request_id,
+        replay_id=x_approval_id,
+        redactor=redactor,
+    )
 
 
 class InvokeRequest(EvaluationContext):
@@ -57,8 +79,8 @@ class ApprovalHoldResponse(DeniedResponse):
 async def invoke_tool(
     body: InvokeRequest,
     request: Request,
-    redactor: Annotated[PIIRedactorProtocol, Depends(NoRedaction)],
-    gate: Annotated[HITLGateProtocol, Depends(NoApproval)],
+    redactor: Annotated[PIIRedactorProtocol, Depends(get_redactor)],
+    gate: Annotated[HITLGateProtocol, Depends(get_gate)],
 ) -> InvokeResponse | JSONResponse:
     principal: Principal = request.state.principal
     if (body.tenant_id, body.actor_id, body.actor_role) != (
@@ -118,7 +140,10 @@ async def invoke_tool(
     counts.update(input_counts)
     if not isinstance(arguments, dict):
         return await deny("invalid_arguments")
-    hold = await gate.check(body, policy)
+    try:
+        hold = await gate.check(body, policy)
+    except ApprovalError:
+        return await deny("invalid_approval")
     if hold is not None:
         pending = ApprovalHoldResponse(
             audit_event_id=await audit("allow", "pending_approval"),

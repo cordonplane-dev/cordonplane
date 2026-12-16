@@ -79,6 +79,12 @@ async def test_live_proxy(isolated_gateway, monkeypatch):
             allowed = await gateway.post("/v1/mcp/invoke", json=body)
             assert allowed.status_code == 200, allowed.text
             assert allowed.json()["result"]["customer_id"] == "demo"
+            assert allowed.json()["result"]["email"] == "<EMAIL_ADDRESS_1>"
+            assert allowed.json()["pii_redaction"] == {
+                "EMAIL_ADDRESS": 1,
+                "PHONE_NUMBER": 1,
+                "US_SSN": 1,
+            }
             denied = await gateway.post(
                 "/v1/mcp/invoke", json={**body, "tool_name": "run_readonly_sql"}
             )
