@@ -56,6 +56,8 @@ def proxy(monkeypatch):
         "arguments": {"customer_id": "demo"},
         "estimated_cost_usd": 0.25,
     }
+    app.dependency_overrides[router.get_gate] = NoApproval
+    app.dependency_overrides[router.get_redactor] = NoRedaction
     with TestClient(app) as api:
         yield SimpleNamespace(
             api=api,
@@ -175,7 +177,7 @@ def test_hold(proxy):
     )
     gate = AsyncMock()
     gate.check.return_value = hold
-    app.dependency_overrides[NoApproval] = lambda: gate
+    app.dependency_overrides[router.get_gate] = lambda: gate
     response = proxy.api.post(PATH, json=proxy.body, headers=HEADERS)
     assert response.status_code == 202
     assert response.json()["approval_hold"]["status"] == "pending"
@@ -189,7 +191,7 @@ def test_redaction(proxy):
         ({"customer_id": "masked"}, {"ID": 1}),
         ("screened", {"ID": 2}),
     ]
-    app.dependency_overrides[NoRedaction] = lambda: hook
+    app.dependency_overrides[router.get_redactor] = lambda: hook
     response = proxy.api.post(PATH, json=proxy.body, headers=HEADERS)
     assert response.json()["result"] == "screened"
     assert response.json()["pii_redaction"] == {"ID": 3}
@@ -203,3 +205,33 @@ def test_connect_failure_refunds(proxy):
     assert proxy.audit.await_args.kwargs["decision"] == "upstream_error"
     assert proxy.cache.eval.await_args.args[0] == enforcer.REFUND
     assert "private" not in response.text
+
+
+def test_real_approval_hook(proxy, monkeypatch):
+    from app.hitl import repository
+
+    saved = AsyncMock()
+    monkeypatch.setattr(repository, "create", saved)
+    proxy.settings.hitl_threshold_usd = 10
+    proxy.settings.hitl_ttl_minutes = 15
+    proxy.settings.pii_spacy_model = "en_core_web_sm"
+    monkeypatch.setattr(router, "get_settings", lambda: proxy.settings)
+    app.dependency_overrides.clear()
+    body = {
+        **proxy.body,
+        "tool_name": "send_external_webhook",
+        "arguments": {"payload": {"contact": "alex@example.com"}},
+    }
+    invalid = proxy.api.post(
+        PATH, json=body, headers={**HEADERS, "X-Approval-ID": "invalid"}
+    )
+    assert invalid.status_code == 422
+    response = proxy.api.post(PATH, json=body, headers=HEADERS)
+    assert response.status_code == 202
+    approval = saved.await_args.args[0]
+    assert approval.request_id == response.headers["X-Request-ID"]
+    assert response.json()["approval_hold"]["approval_id"] == str(approval.id)
+    assert approval.arguments_redacted["payload"]["contact"] == "<EMAIL_ADDRESS_1>"
+    assert "alex@example.com" not in response.text
+    proxy.upstream.assert_not_called()
+    proxy.cache.eval.assert_not_called()
