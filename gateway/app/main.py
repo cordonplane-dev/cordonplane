@@ -1,14 +1,26 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.core.db import session_factory
 from app.core.redis import redis_client
+from app.middleware.context import request_context
+from app.proxy.router import router
 
 app = FastAPI()
+app.middleware("http")(request_context)
+app.include_router(router)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    return JSONResponse({"detail": "Invalid invocation request"}, status_code=422)
 
 
 @app.get("/healthz")

@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from hashlib import sha256
+from typing import Literal
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
@@ -7,11 +8,15 @@ from sqlalchemy import text
 from app.audit.hash_chain import GENESIS_HASH, event_hash, payload_sha256
 from app.core.config import get_settings
 from app.core.db import tenant_session
-from app.policy.schemas import Effect
 
 
 async def append_audit_event(
-    tenant_id: UUID, *, actor_id: str, tool_name: str, decision: Effect, payload: object
+    tenant_id: UUID,
+    *,
+    actor_id: str,
+    tool_name: str,
+    decision: Literal["allow", "deny", "upstream_error"],
+    payload: object,
 ) -> dict[str, object]:
     secret = get_settings().hmac_signing_secret.get_secret_value().encode()
     digest = payload_sha256(payload)
