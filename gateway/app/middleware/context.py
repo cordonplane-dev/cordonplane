@@ -12,7 +12,9 @@ async def request_context(
 ) -> Response:
     request.state.request_id = str(uuid4())
     try:
-        if request.method == "POST" and request.url.path == "/v1/mcp/invoke":
+        if request.url.path.startswith("/v1/admin/") or (
+            request.method == "POST" and request.url.path == "/v1/mcp/invoke"
+        ):
             principal = await authenticate(request.headers)
             if principal is None:
                 return JSONResponse(

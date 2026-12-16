@@ -43,6 +43,12 @@ paths:
   /v1/mcp/invoke:
     post:
       operationId: invokeTool
+      security: [{BearerAuth: []}, {ApiKeyAuth: []}]
+      parameters:
+        - name: X-Approval-ID
+          in: header
+          description: Alternative to hitl_approval_id. Both must agree if supplied.
+          schema: {type: string, format: uuid}
       summary: Evaluate policy and invoke a tool when authorized
       requestBody:
         required: true
@@ -63,15 +69,320 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApprovalHoldResponse'
+        '401':
+          description: Missing or invalid credentials.
+        '503':
+          description: Gateway dependency unavailable.
         '403':
-          description: Policy denied execution.
+          description: Execution denied by the gateway.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/DeniedResponse'
         '422':
           description: Invalid invocation request.
+  /v1/admin/policies:
+    get:
+      summary: Policies
+      operationId: policies_v1_admin_policies_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/PolicyRule'
+                type: array
+                title: Response Policies V1 Admin Policies Get
+        '401':
+          description: Authentication required.
+        '403':
+          description: Administrator role required.
+        '503':
+          description: Dependency unavailable.
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+    post:
+      summary: Create Policy
+      operationId: create_policy_v1_admin_policies_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PolicyInput'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PolicyRule'
+        '422':
+          description: Invalid input or CEL expression.
+        '401':
+          description: Authentication required.
+        '403':
+          description: Administrator role required.
+        '503':
+          description: Dependency unavailable.
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+  /v1/admin/policies/{policy_id}:
+    patch:
+      summary: Update Policy
+      operationId: update_policy_v1_admin_policies__policy_id__patch
+      parameters:
+      - name: policy_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Policy Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PolicyPatch'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PolicyRule'
+        '422':
+          description: Invalid input or CEL expression.
+        '401':
+          description: Authentication required.
+        '403':
+          description: Administrator role required.
+        '503':
+          description: Dependency unavailable.
+        '404':
+          description: Policy unavailable.
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+    delete:
+      summary: Delete Policy
+      operationId: delete_policy_v1_admin_policies__policy_id__delete
+      parameters:
+      - name: policy_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Policy Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Invalid input or CEL expression.
+        '401':
+          description: Authentication required.
+        '403':
+          description: Administrator role required.
+        '503':
+          description: Dependency unavailable.
+        '404':
+          description: Policy unavailable.
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+  /v1/admin/audit:
+    get:
+      summary: Audit Log
+      operationId: audit_log_v1_admin_audit_get
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AuditEvent'
+                title: Response Audit Log V1 Admin Audit Get
+        '422':
+          description: Invalid input or CEL expression.
+        '401':
+          description: Authentication required.
+        '403':
+          description: Administrator role required.
+        '503':
+          description: Dependency unavailable.
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+  /v1/admin/audit/verify:
+    post:
+      summary: Verify Audit
+      operationId: verify_audit_v1_admin_audit_verify_post
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Verification'
+        '401':
+          description: Authentication required.
+        '403':
+          description: Administrator role required.
+        '503':
+          description: Dependency unavailable.
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+  /v1/admin/hitl:
+    get:
+      summary: Approvals
+      operationId: approvals_v1_admin_hitl_get
+      parameters:
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - pending
+            - approved
+            - rejected
+            - expired
+            - consumed
+            type: string
+          - type: 'null'
+          title: Status
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Approval'
+                title: Response Approvals V1 Admin Hitl Get
+        '422':
+          description: Invalid input or CEL expression.
+        '401':
+          description: Authentication required.
+        '403':
+          description: Administrator role required.
+        '503':
+          description: Dependency unavailable.
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+  /v1/admin/hitl/{approval_id}/approve:
+    post:
+      summary: Approve
+      operationId: approve_v1_admin_hitl__approval_id__approve_post
+      parameters:
+      - name: approval_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Approval Id
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - $ref: '#/components/schemas/Review'
+              - type: 'null'
+              title: Body
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        '422':
+          description: Invalid input or CEL expression.
+        '401':
+          description: Authentication required.
+        '403':
+          description: Administrator role required.
+        '503':
+          description: Dependency unavailable.
+        '409':
+          description: Approval unavailable, expired or already decided.
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+  /v1/admin/hitl/{approval_id}/reject:
+    post:
+      summary: Reject
+      operationId: reject_v1_admin_hitl__approval_id__reject_post
+      parameters:
+      - name: approval_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Approval Id
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - $ref: '#/components/schemas/Review'
+              - type: 'null'
+              title: Body
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        '422':
+          description: Invalid input or CEL expression.
+        '401':
+          description: Authentication required.
+        '403':
+          description: Administrator role required.
+        '503':
+          description: Dependency unavailable.
+        '409':
+          description: Approval unavailable, expired or already decided.
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
 components:
+  securitySchemes:
+    BearerAuth: {type: http, scheme: bearer}
+    ApiKeyAuth: {type: apiKey, in: header, name: X-API-Key}
   schemas:
     Readiness:
       type: object
@@ -89,6 +400,10 @@ components:
         actor_role: { type: string }
         tool_name: { type: string }
         arguments: { type: object, additionalProperties: true }
+        hitl_approval_id:
+          type: [string, 'null']
+          format: uuid
+          description: Single-use approval bound to the original request, excluding this ID.
         environment: { type: string }
         estimated_cost_usd: { type: number, minimum: 0 }
     PolicyDecision:
@@ -167,7 +482,7 @@ components:
         seq: { type: integer, minimum: 1 }
         actor_id: { type: string }
         tool_name: { type: string }
-        decision: { type: string, enum: [allow, deny] }
+        decision: { type: string, enum: [allow, deny, hitl_hold, hitl_approve, hitl_reject, upstream_error] }
         payload_sha256:
           $ref: '#/components/schemas/Digest'
         prev_hash:
@@ -176,3 +491,199 @@ components:
           $ref: '#/components/schemas/Digest'
           description: HMAC-SHA256 of the canonical event excluding event_hash.
         created_at: { type: string, format: date-time }
+    PolicyInput:
+      properties:
+        name:
+          type: string
+          minLength: 1
+          title: Name
+        cel_expression:
+          type: string
+          title: Cel Expression
+        effect:
+          type: string
+          enum:
+          - allow
+          - deny
+          title: Effect
+        priority:
+          type: integer
+          maximum: 2147483647.0
+          minimum: -2147483648.0
+          title: Priority
+          default: 100
+        enabled:
+          type: boolean
+          title: Enabled
+          default: true
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - cel_expression
+      - effect
+      title: PolicyInput
+    PolicyPatch:
+      properties:
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+        cel_expression:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Cel Expression
+        effect:
+          anyOf:
+          - type: string
+            enum:
+            - allow
+            - deny
+          - type: 'null'
+          title: Effect
+        priority:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Priority
+        enabled:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Enabled
+      additionalProperties: false
+      type: object
+      title: PolicyPatch
+    PolicyRule:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+        cel_expression:
+          type: string
+          title: Cel Expression
+        effect:
+          type: string
+          enum:
+          - allow
+          - deny
+          title: Effect
+        priority:
+          type: integer
+          title: Priority
+          default: 100
+        enabled:
+          type: boolean
+          title: Enabled
+          default: true
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - name
+      - cel_expression
+      - effect
+      title: PolicyRule
+    Approval:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        tenant_id:
+          type: string
+          format: uuid
+          title: Tenant Id
+        request_id:
+          type: string
+          title: Request Id
+        actor_id:
+          type: string
+          title: Actor Id
+        tool_name:
+          type: string
+          title: Tool Name
+        payload_sha256:
+          type: string
+          title: Payload Sha256
+        arguments_redacted:
+          additionalProperties:
+            $ref: '#/components/schemas/JsonValue'
+          type: object
+          title: Arguments Redacted
+        reason:
+          type: string
+          title: Reason
+        status:
+          type: string
+          enum:
+          - pending
+          - approved
+          - rejected
+          - expired
+          - consumed
+          title: Status
+          default: pending
+        reviewed_by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reviewed By
+        review_note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Review Note
+        expires_at:
+          type: string
+          format: date-time
+          title: Expires At
+      type: object
+      required:
+      - id
+      - tenant_id
+      - request_id
+      - actor_id
+      - tool_name
+      - payload_sha256
+      - arguments_redacted
+      - reason
+      - expires_at
+      title: Approval
+    Review:
+      properties:
+        review_note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Review Note
+      additionalProperties: false
+      type: object
+      title: Review
+    Verification:
+      properties:
+        status:
+          type: string
+          enum:
+          - valid
+          - tampered
+          title: Status
+        chain_head_hash:
+          type: string
+          title: Chain Head Hash
+        event_count:
+          type: integer
+          title: Event Count
+      type: object
+      required:
+      - status
+      - chain_head_hash
+      - event_count
+      title: Verification
+    JsonValue: {}

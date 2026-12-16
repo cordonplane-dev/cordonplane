@@ -3,9 +3,12 @@ from collections.abc import Awaitable, Callable
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
+from app.admin.router import router as admin_router
+from app.core.config import CorsSettings
 from app.core.db import session_factory
 from app.core.redis import redis_client
 from app.middleware.context import request_context
@@ -14,13 +17,21 @@ from app.proxy.router import router
 app = FastAPI()
 app.middleware("http")(request_context)
 app.include_router(router)
+app.include_router(admin_router)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CorsSettings().cors_allowed_origins,
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_headers=["Authorization", "X-API-Key", "X-Approval-ID", "Content-Type"],
+    expose_headers=["X-Request-ID"],
+)
 
 
 @app.exception_handler(RequestValidationError)
 async def invalid_request(
     request: Request, exc: RequestValidationError
 ) -> JSONResponse:
-    return JSONResponse({"detail": "Invalid invocation request"}, status_code=422)
+    return JSONResponse({"detail": "Invalid request"}, status_code=422)
 
 
 @app.get("/healthz")

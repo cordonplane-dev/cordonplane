@@ -17,6 +17,15 @@ _ENV = cel.NewEnv(
 )
 
 
+def validate_expression(source: str) -> None:
+    try:
+        result_type = _ENV.compile(source).return_type()
+    except Exception as exc:
+        raise ValueError("Invalid CEL expression") from exc
+    if result_type not in (cel.Type.BOOL, cel.Type.DYN):
+        raise ValueError("Expected a Boolean CEL expression")
+
+
 def evaluate_policies(
     rules: Iterable[PolicyRule], context: EvaluationContext
 ) -> PolicyDecision:
