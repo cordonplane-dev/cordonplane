@@ -1,0 +1,151 @@
+from collections import Counter
+from typing import Annotated, Literal
+from uuid import UUID
+
+import httpx
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, JsonValue, field_validator
+
+from app.audit.writer import append_audit_event
+from app.budget.enforcer import reserve
+from app.middleware.auth import Principal
+from app.policy.engine import evaluate_policies
+from app.policy.repository import fetch_enabled_policies
+from app.policy.schemas import EvaluationContext, PolicyDecision
+from app.proxy import client
+from app.proxy.hooks import (
+    ApprovalHold,
+    HITLGateProtocol,
+    NoApproval,
+    NoRedaction,
+    PIIRedactorProtocol,
+)
+
+router = APIRouter()
+
+
+class InvokeRequest(EvaluationContext):
+    @field_validator("tenant_id", mode="before")
+    @classmethod
+    def parse_uuid(cls, value: object) -> UUID:
+        if isinstance(value, str):
+            return UUID(value)
+        raise ValueError("Expected UUID string")
+
+
+class DeniedResponse(BaseModel, extra="forbid"):
+    audit_event_id: UUID
+    policy_decision: PolicyDecision
+    pii_redaction: dict[str, Annotated[int, Field(gt=0)]]
+
+
+class InvokeResponse(DeniedResponse):
+    result: JsonValue
+
+
+class ApprovalHoldResponse(DeniedResponse):
+    approval_hold: ApprovalHold
+
+
+@router.post(
+    "/v1/mcp/invoke",
+    operation_id="invokeTool",
+    response_model=InvokeResponse,
+    responses={202: {"model": ApprovalHoldResponse}, 403: {"model": DeniedResponse}},
+)
+async def invoke_tool(
+    body: InvokeRequest,
+    request: Request,
+    redactor: Annotated[PIIRedactorProtocol, Depends(NoRedaction)],
+    gate: Annotated[HITLGateProtocol, Depends(NoApproval)],
+) -> InvokeResponse | JSONResponse:
+    principal: Principal = request.state.principal
+    if (body.tenant_id, body.actor_id, body.actor_role) != (
+        principal.tenant_id,
+        principal.actor_id,
+        principal.actor_role,
+    ):
+        policy = PolicyDecision(
+            effect="deny", reason="identity_mismatch", evaluated_count=0
+        )
+    else:
+        rules = await fetch_enabled_policies(principal.tenant_id)
+        policy = evaluate_policies(rules, body)
+    counts: Counter[str] = Counter()
+
+    async def audit(
+        outcome: Literal["allow", "deny", "upstream_error"], reason: str
+    ) -> UUID:
+        event = await append_audit_event(
+            principal.tenant_id,
+            actor_id=principal.actor_id,
+            tool_name=body.tool_name,
+            decision=outcome,
+            payload={
+                "request_id": request.state.request_id,
+                "context": body.model_dump(),
+                "policy": policy.model_dump(),
+                "reason": reason,
+            },
+        )
+        return UUID(str(event["id"]))
+
+    async def deny(reason: str) -> JSONResponse:
+        decision = (
+            policy
+            if policy.effect == "deny"
+            else PolicyDecision(
+                effect="deny", reason=reason, evaluated_count=policy.evaluated_count
+            )
+        )
+        denied = DeniedResponse(
+            audit_event_id=await audit(
+                "upstream_error" if reason == "upstream_error" else "deny", reason
+            ),
+            policy_decision=decision,
+            pii_redaction=dict(counts),
+        )
+        return JSONResponse(denied.model_dump(mode="json"), status_code=403)
+
+    if policy.effect == "deny":
+        return await deny(policy.reason)
+    try:
+        url = client.tool_url(body.tool_name)
+    except ValueError:
+        return await deny("upstream_disallowed")
+    arguments, input_counts = await redactor.redact(body.arguments)
+    counts.update(input_counts)
+    if not isinstance(arguments, dict):
+        return await deny("invalid_arguments")
+    hold = await gate.check(body, policy)
+    if hold is not None:
+        pending = ApprovalHoldResponse(
+            audit_event_id=await audit("allow", "pending_approval"),
+            policy_decision=policy,
+            pii_redaction=dict(counts),
+            approval_hold=hold,
+        )
+        return JSONResponse(pending.model_dump(mode="json"), status_code=202)
+    reservation = await reserve(body.tenant_id, body.estimated_cost_usd)
+    if isinstance(reservation, str):
+        return await deny(reservation)
+    try:
+        output = await client.invoke(url, arguments)
+    except (httpx.HTTPError, ValueError) as error:
+        # A read timeout may follow successful execution. Refund only known non-execution.
+        denial = await deny("upstream_error")
+        if isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout)) or (
+            isinstance(error, httpx.HTTPStatusError)
+            and error.response.status_code == 422
+        ):
+            await reservation.refund()
+        return denial
+    result, output_counts = await redactor.redact(output)
+    counts.update(output_counts)
+    return InvokeResponse(
+        audit_event_id=await audit("allow", policy.reason),
+        policy_decision=policy,
+        pii_redaction=dict(counts),
+        result=result,
+    )

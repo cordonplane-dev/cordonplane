@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     master_encryption_key: SecretStr
     hmac_signing_secret: SecretStr
     pii_spacy_model: str
+    mcp_upstream: str = "http://127.0.0.1:8000"
+    mcp_allowlist: tuple[str, ...] = ("http://127.0.0.1:8000",)
+    requests_per_minute: int = Field(default=60, ge=1, le=1_000_000_000)
+    daily_budget_usd: float = Field(default=100, ge=0, le=1_000_000_000)
 
     @field_validator("redis_url", mode="before")
     @classmethod

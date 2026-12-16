@@ -1,0 +1,31 @@
+from uuid import uuid4
+
+from fastapi import Request, Response
+from starlette.middleware.base import RequestResponseEndpoint
+from starlette.responses import JSONResponse
+
+from app.middleware.auth import authenticate
+
+
+async def request_context(
+    request: Request, call_next: RequestResponseEndpoint
+) -> Response:
+    request.state.request_id = str(uuid4())
+    try:
+        if request.method == "POST" and request.url.path == "/v1/mcp/invoke":
+            principal = await authenticate(request.headers)
+            if principal is None:
+                return JSONResponse(
+                    {"detail": "Unauthorized"},
+                    status_code=401,
+                    headers={
+                        "WWW-Authenticate": "Bearer",
+                        "X-Request-ID": request.state.request_id,
+                    },
+                )
+            request.state.principal = principal
+        response = await call_next(request)
+    except Exception:  # noqa: BLE001 - Dependency failures must not reveal credentials.
+        response = JSONResponse({"detail": "Gateway unavailable"}, status_code=503)
+    response.headers["X-Request-ID"] = request.state.request_id
+    return response
