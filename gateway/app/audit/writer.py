@@ -4,10 +4,15 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.hash_chain import GENESIS_HASH, event_hash, payload_sha256
 from app.core.config import get_settings
 from app.core.db import tenant_session
+
+AuditDecision = Literal[
+    "allow", "deny", "upstream_error", "hitl_hold", "hitl_approve", "hitl_reject"
+]
 
 
 async def append_audit_event(
@@ -15,49 +20,68 @@ async def append_audit_event(
     *,
     actor_id: str,
     tool_name: str,
-    decision: Literal["allow", "deny", "upstream_error"],
+    decision: AuditDecision,
+    payload: object,
+) -> dict[str, object]:
+    async with tenant_session(tenant_id) as session:
+        return await write_event(
+            session,
+            tenant_id,
+            actor_id=actor_id,
+            tool_name=tool_name,
+            decision=decision,
+            payload=payload,
+        )
+
+
+async def write_event(
+    session: AsyncSession,
+    tenant_id: UUID,
+    *,
+    actor_id: str,
+    tool_name: str,
+    decision: AuditDecision,
     payload: object,
 ) -> dict[str, object]:
     secret = get_settings().hmac_signing_secret.get_secret_value().encode()
     digest = payload_sha256(payload)
     lock_key = int.from_bytes(sha256(tenant_id.bytes).digest()[:8], "big", signed=True)
-    async with tenant_session(tenant_id) as session:
-        # Separate statements give the head read a fresh READ COMMITTED snapshot
-        # after any preceding writer releases its transaction lock.
+    # Separate statements give the head read a fresh READ COMMITTED snapshot
+    # after any preceding writer releases its transaction lock.
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(CAST(:key AS bigint))"),
+        {"key": lock_key},
+    )
+    head = (
         await session.execute(
-            text("SELECT pg_advisory_xact_lock(CAST(:key AS bigint))"),
-            {"key": lock_key},
-        )
-        head = (
-            await session.execute(
-                text("""
-            SELECT seq, event_hash FROM audit_events
-            WHERE tenant_id = :tenant_id ORDER BY seq DESC LIMIT 1
-        """),
-                {"tenant_id": tenant_id},
-            )
-        ).first()
-        event: dict[str, object] = {
-            "id": uuid4(),
-            "tenant_id": tenant_id,
-            "seq": head.seq + 1 if head else 1,
-            "actor_id": actor_id,
-            "tool_name": tool_name,
-            "decision": decision,
-            "payload_sha256": digest,
-            "prev_hash": head.event_hash if head else GENESIS_HASH,
-            "created_at": datetime.now(UTC),
-        }
-        event["event_hash"] = event_hash(event, secret)
-        result = await session.execute(
             text("""
-            INSERT INTO audit_events
-                (id, tenant_id, seq, actor_id, tool_name, decision, payload_sha256,
-                 prev_hash, event_hash, created_at)
-            VALUES (:id, :tenant_id, :seq, :actor_id, :tool_name, :decision, :payload_sha256,
-                    :prev_hash, :event_hash, :created_at)
-            RETURNING *
-        """),
-            event,
+        SELECT seq, event_hash FROM audit_events
+        WHERE tenant_id = :tenant_id ORDER BY seq DESC LIMIT 1
+    """),
+            {"tenant_id": tenant_id},
         )
-        return dict(result.mappings().one())
+    ).first()
+    event: dict[str, object] = {
+        "id": uuid4(),
+        "tenant_id": tenant_id,
+        "seq": head.seq + 1 if head else 1,
+        "actor_id": actor_id,
+        "tool_name": tool_name,
+        "decision": decision,
+        "payload_sha256": digest,
+        "prev_hash": head.event_hash if head else GENESIS_HASH,
+        "created_at": datetime.now(UTC),
+    }
+    event["event_hash"] = event_hash(event, secret)
+    result = await session.execute(
+        text("""
+        INSERT INTO audit_events
+            (id, tenant_id, seq, actor_id, tool_name, decision, payload_sha256,
+             prev_hash, event_hash, created_at)
+        VALUES (:id, :tenant_id, :seq, :actor_id, :tool_name, :decision, :payload_sha256,
+                :prev_hash, :event_hash, :created_at)
+        RETURNING *
+    """),
+        event,
+    )
+    return dict(result.mappings().one())

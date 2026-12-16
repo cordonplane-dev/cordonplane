@@ -6,6 +6,7 @@ from uuid import UUID
 
 from sqlalchemy import text
 
+from app.audit.writer import write_event
 from app.core.db import tenant_session
 from app.hitl.schemas import Approval, ApprovalError
 
@@ -60,3 +61,17 @@ async def locked(
             """),
                 approval.model_dump(),
             )
+            if approval.status in {"approved", "rejected"} and approval.reviewed_by:
+                await write_event(
+                    session,
+                    tenant_id,
+                    actor_id=approval.reviewed_by,
+                    tool_name=approval.tool_name,
+                    decision="hitl_approve"
+                    if approval.status == "approved"
+                    else "hitl_reject",
+                    payload={
+                        "approval_id": approval.id,
+                        "payload_sha256": approval.payload_sha256,
+                    },
+                )

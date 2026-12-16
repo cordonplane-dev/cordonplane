@@ -27,7 +27,7 @@ dev = ["mypy", "pytest", "pytest-asyncio", "ruff"]
 en-core-web-sm = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" }
 
 [tool.pytest.ini_options]
-pythonpath = ["."]
+pythonpath = [".", ".."]
 asyncio_default_fixture_loop_scope = "function"
 markers = ["integration: requires live PostgreSQL connections"]
 

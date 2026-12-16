@@ -9,6 +9,30 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 ENV_FILE = Path(__file__).resolve().parents[3] / ".env"
 
 
+class CorsSettings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=ENV_FILE, extra="ignore", hide_input_in_errors=True
+    )
+    cors_allowed_origins: tuple[str, ...] = ("http://localhost:3000",)
+
+    @field_validator("cors_allowed_origins")
+    @classmethod
+    def explicit_origins(cls, origins: tuple[str, ...]) -> tuple[str, ...]:
+        for origin in origins:
+            url = urlsplit(origin)
+            if (
+                "*" in origin
+                or url.scheme not in {"http", "https"}
+                or not url.hostname
+                or url.username
+                or url.path
+                or url.query
+                or url.fragment
+            ):
+                raise ValueError("Expected explicit HTTP origins")
+        return origins
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,

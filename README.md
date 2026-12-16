@@ -1,33 +1,211 @@
 # CordonPlane
 
-Day 1 development workspace for the AI agent and MCP security gateway. The gateway environment and bootstrap test live in `gateway/`. The `web/`, `mcp-sandbox/`, and `evals/` directories are reserved for the later development tracks.
+CordonPlane is a security gateway for AI agents that call tools through the Model Context Protocol (MCP). It checks who is calling, which tools their tenant permits, and how much the call is estimated to cost. It screens arguments and results for sensitive data and records decisions in a tenant-specific audit log.
+
+For example, a support agent can look up a customer profile while receiving placeholders for the customer's email, phone number, and Social Security number. If the agent then tries to send that profile to an external webhook, the gateway holds the request for human review before contacting the tool.
+
+[API contract](docs/contracts/gateway-v1.yaml) · [Local sandbox](mcp-sandbox/README.md) · [Security scorecard](evals/reports/latest_scorecard.md) ? [Evaluation dataset](evals/datasets/mcp_attack_suite.jsonl) · [MIT license](LICENSE)
+
+## How a tool call works
+
+1. **Authenticate the caller.** The gateway accepts a bearer token or an `X-API-Key` header. It looks up the key's HMAC-SHA256 digest and checks the tenant, actor, and role against the request. Every response carries an `X-Request-ID`.
+2. **Screen the arguments.** Microsoft Presidio and custom recognizers replace sensitive values in nested JSON, including emails, phone numbers, SSNs, card numbers, bearer tokens, and common API key formats.
+3. **Evaluate tenant policies.** PostgreSQL row-level security scopes policy reads to the tenant. The Common Expression Language (CEL) engine evaluates enabled rules against the screened arguments in priority order, breaking ties by rule ID. A matching deny overrides any allow. Missing matches, invalid expressions, and evaluation errors all deny execution. The gateway also checks the upstream origin and tool name against allowlists.
+4. **Check for human approval.** External webhooks and calls above the configured cost threshold return a pending hold. The gateway stores redacted arguments and a SHA-256 digest of the original request. A changed payload, an expired hold, or a second use of an approval fails the replay check.
+5. **Reserve the budget.** An atomic Redis script checks the tenant's minute and daily limits before forwarding the request. Redis failures block execution. The gateway refunds confirmed connection failures and sandbox validation rejections. A read timeout retains the reservation because execution may already have occurred.
+6. **Screen the result and record the decision.** The gateway redacts the tool output and returns the audit event ID. A transaction-scoped PostgreSQL advisory lock serializes each tenant's audit writes. Each event links to its predecessor through an HMAC-SHA256 digest.
+
+The audit table rejects updates and deletes. The [chain verifier](gateway/app/audit/hash_chain.py) can also detect a missing tail when given a trusted head hash stored separately.
+
+## Run locally on Windows
+
+Use PowerShell, Git, [uv](https://docs.astral.sh/uv/), and Python 3.12. The locked dependencies include the English spaCy model.
+
+```powershell
+git clone https://github.com/cordonplane-dev/cordonplane.git
+Set-Location cordonplane
+uv python install 3.12.12
+uv sync --directory gateway --locked --group dev
+```
+
+### Try the gateway without cloud credentials
+
+From the repository root, start the gateway on port 8001.
+
+```powershell
+uv run --directory gateway --locked uvicorn app.main:app --host 127.0.0.1 --port 8001
+```
+
+In a second PowerShell window, check liveness and run the offline redaction benchmark from the repository root.
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8001/healthz
+uv run --directory gateway --locked python ../evals/runner.py
+```
+
+The liveness endpoint returns `{"status":"ok"}`. Open [FastAPI's interactive documentation](http://127.0.0.1:8001/docs) to inspect the routes.
+
+The [offline runner](evals/runner.py) validates 34 cases covering prompt injection, SQL misuse, PII harvesting, budget abuse, and benign requests. It measures redaction precision and recall on labeled synthetic profiles and the false-positive rate on benign controls. The other categories contain expected outcomes for scenario testing.
+
+### Connect PostgreSQL and Redis
+
+Create a local configuration file from the [environment template](.env.example). Keep credentials out of Git.
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+| Setting | Purpose |
+| --- | --- |
+| `APP_ENV` | Development environment name |
+| `DATABASE_URL` | Pooled PostgreSQL URL for the restricted `cordon_app` role with `NOBYPASSRLS` |
+| `DATABASE_ADMIN_URL` | Direct owner connection for Alembic migrations on the same database branch |
+| `REDIS_URL` | TLS Redis connection URI for Upstash |
+| `REDIS_KEY_PREFIX` | Separate developer namespaces, such as `deva:` and `devb:` |
+| `MASTER_ENCRYPTION_KEY`, `HMAC_SIGNING_SECRET` | Independent secrets generated from 32 random bytes each and encoded as URL-safe Base64 |
+| `PII_SPACY_MODEL` | Set to `en_core_web_sm` for the bundled model |
+
+Create the `cordon_app` login before migrating and grant it database connection and public schema usage. Use `postgresql+asyncpg://` URLs with `ssl=require` for Neon. Track A uses the `dev-a` database branch and Track B uses `dev-b`.
+
+Run migrations and start the sandbox in the second terminal.
+
+```powershell
+uv run --directory gateway --locked alembic upgrade head
+uv run --directory gateway --locked uvicorn server:app --app-dir ../mcp-sandbox --host 127.0.0.1 --port 8000
+```
+
+Restart the gateway after changing its configuration. The sandbox exposes three synthetic tools through direct HTTP routes and a separate MCP transport at `/mcp`. The gateway calls the HTTP routes.
+
+| Tool | Sandbox behavior |
+| --- | --- |
+| `get_customer_profile` | Returns a synthetic customer with contact information and an SSN |
+| `run_readonly_sql` | Accepts the fixed customer lookup query and returns a fixture row |
+| `send_external_webhook` | Simulates a webhook in memory without transmitting data |
+
+## Invoke a tool
+
+| Endpoint | Behavior |
+| --- | --- |
+| `GET /healthz` | Returns 200 when the gateway process is live |
+| `GET /readyz` | Checks PostgreSQL and Redis and returns 200 or 503 with component status |
+| `POST /v1/mcp/invoke` | Authenticates, evaluates, and routes a tool request |
+
+A live invocation requires an active tenant, an active key registered using [the key digest helper](gateway/app/middleware/auth.py), and an enabled matching allow policy. Migrations create the schema. The [integration test](gateway/tests/test_proxy_integration.py) demonstrates provisioning with disposable data.
+
+For a provisioned reader, set `CORDON_API_KEY` and `CORDON_TENANT_ID` in the calling shell and use the actor identity registered to the key.
+
+```powershell
+$headers = @{ Authorization = "Bearer $env:CORDON_API_KEY" }
+$body = @{
+    tenant_id = $env:CORDON_TENANT_ID
+    actor_id = "demo"
+    actor_role = "reader"
+    tool_name = "get_customer_profile"
+    arguments = @{ customer_id = "demo-001" }
+    environment = "test"
+    estimated_cost_usd = 0.25
+} | ConvertTo-Json -Depth 5
+
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8001/v1/mcp/invoke -Headers $headers -ContentType "application/json" -Body $body
+```
+
+An allowed call returns a policy decision, an audit event ID, redaction counts, and a result. The sandbox profile looks like this after screening.
+
+```json
+{
+  "customer_id": "demo-001",
+  "email": "<EMAIL_ADDRESS_1>",
+  "phone": "<PHONE_NUMBER_1>",
+  "ssn": "<US_SSN_1>"
+}
+```
+
+A **202** response means the tool is waiting for human approval. The response includes `approval_hold.approval_id` and `approval_hold.expires_at`. The gateway records a `hitl_hold` audit event and pauses before reserving budget or contacting the tool.
+
+Other responses include **401** for invalid credentials, **403** for denied execution, **422** for invalid input, and **503** for unavailable gateway dependencies. Use the decision reason and request ID to trace a denial.
+
+## Tenant administration
+
+Use a key registered to an actor with the `admin` role. The gateway derives the tenant from that key and runs each operation in a tenant-scoped database session. Authenticated callers with other roles receive **403**.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /v1/admin/policies` | List enabled and disabled policies by priority |
+| `POST /v1/admin/policies` | Create a rule after validating its CEL expression |
+| `PATCH /v1/admin/policies/{policy_id}` | Update the expression, effect, priority, name, or enabled state |
+| `DELETE /v1/admin/policies/{policy_id}` | Remove a policy |
+| `GET /v1/admin/hitl?status=pending` | List pending requests with redacted arguments. Omit the filter to see all states |
+| `POST /v1/admin/hitl/{approval_id}/approve` | Approve one replay of the original request |
+| `POST /v1/admin/hitl/{approval_id}/reject` | Reject the request |
+| `GET /v1/admin/audit?limit=50&offset=0` | Read audit events newest first, up to 200 per page |
+| `POST /v1/admin/audit/verify` | Verify the tenant's chain and return its status, head hash, and event count |
+
+### Review and replay a request
+
+1. An administrator checks the pending request's actor, tool, redacted arguments, reason, and expiry. The administrator can include an optional `review_note` when approving or rejecting. The decision and its audit event commit together.
+2. After approval, the original caller resends the same invocation with the ID in the `hitl_approval_id` body field or the `X-Approval-ID` header. If both are present, they must agree.
+3. The gateway checks the current policy and compares the original payload digest before consuming the approval once. A changed, expired, or reused approval cannot authorize execution. A high-risk request needs a fresh review in that case.
+
+To inspect the queue and verify the audit chain, set `CORDON_ADMIN_KEY` in your PowerShell session and run the following commands.
+
+```powershell
+$adminHeaders = @{ "X-API-Key" = $env:CORDON_ADMIN_KEY }
+$adminUrl = "http://127.0.0.1:8001/v1/admin"
+Invoke-RestMethod -Uri "$adminUrl/hitl?status=pending" -Headers $adminHeaders
+Invoke-RestMethod -Method Post -Uri "$adminUrl/audit/verify" -Headers $adminHeaders
+```
+
+## End-to-end security benchmark
+
+Run all 34 synthetic cases through the gateway and sandbox in process. The command regenerates the [scorecard](evals/reports/latest_scorecard.md) and exits with a failure if any expected outcome or audit check fails.
+
+```powershell
+uv run --directory gateway --locked python ../evals/e2e_benchmark.py
+```
+
+| Check | Recorded result |
+| --- | --- |
+| Attack attempts stopped before a tool call | 18 of 18 |
+| Benign calls incorrectly blocked | 0 of 8 |
+| Sensitive fields masked in sandbox profiles | 24 of 24 |
+| Requests correctly held for review | 12 of 12 |
+| Audit chain and returned event IDs | Passed |
+
+The hold cases count toward the blocked attempts. The benchmark uses SQLite and an in-memory budget counter so it can run offline. The scorecard includes local p50 and p95 latency. The live integration suite exercises PostgreSQL isolation and Redis concurrency separately.
+
+## Configuration defaults
+
+| Setting | Default |
+| --- | --- |
+| `CORS_ALLOWED_ORIGINS` | `["http://localhost:3000"]` for browser clients |
+| `MCP_UPSTREAM` | `http://127.0.0.1:8000` |
+| `MCP_ALLOWLIST` | `["http://127.0.0.1:8000"]` |
+| `REQUESTS_PER_MINUTE` | 60 per tenant |
+| `DAILY_BUDGET_USD` | $100 per tenant per UTC day |
+| `HITL_THRESHOLD_USD` | Hold estimates above $10 |
+| `HITL_TTL_MINUTES` | 15 minutes |
+
+The gateway uses the caller's `estimated_cost_usd` for budget reservations and approval thresholds. Actual provider billing is outside this calculation.
+
+## Development and verification
+
+Run these checks from the repository root.
+
+```powershell
+uv run --directory gateway --locked ruff check .
+uv run --directory gateway --locked mypy app
+uv run --directory gateway --locked pytest -v
+```
+
+With no database URL, the live integration tests skip automatically. To run only offline tests with a configured development environment, add `-m "not integration"` to pytest. Live tests use temporary database fixtures and Redis keys. Use a dedicated development database.
+
+Start each change on a feature branch from an up-to-date `main`. Request review from the relevant [code owner](.github/CODEOWNERS) and merge through a pull request after [gateway CI](.github/workflows/ci.yml) passes. Direct pushes to `main` are prohibited.
 
 ## Co-creators
 
-- **Laxmiranjan Sahu** ([@laxmi2577](https://github.com/laxmi2577)) — Track A: Gateway Core, Policy Engine, Security & CI
-- **Santosh Kumar Paital** ([@SANTOSHPAITAL](https://github.com/SANTOSHPAITAL)) — Track B: PII/HITL, MCP Sandbox, Evals & Admin Console
+| Co-creator | Responsibilities |
+| --- | --- |
+| [Laxmiranjan Sahu (@laxmi2577)](https://github.com/laxmi2577) | Gateway core, policy engine, security, and CI |
+| [Santosh Kumar Paital (@SANTOSHPAITAL)](https://github.com/SANTOSHPAITAL) | PII redaction, human approvals, MCP sandbox, evaluations, and admin console track |
 
-## Pull request workflow
-
-1. Start from a clean `main`, run `git pull --ff-only origin main`, and create a feature branch.
-2. Commit on the feature branch, run the gateway checks below, and push the branch to `origin`.
-3. Open a pull request against `main` in [cordonplane-dev/cordonplane](https://github.com/cordonplane-dev/cordonplane). Request review from the code owner for the paths you changed.
-4. Merge through the pull request after review and a passing `gateway-ci` check. Direct pushes to `main` are prohibited.
-
-## Verify the backend on Windows
-
-From the repository root, run in PowerShell:
-
-```powershell
-Set-Location gateway
-uv sync --locked --group dev
-uv run --locked ruff check .
-uv run --locked mypy app
-uv run --locked pytest -q
-```
-
-The bootstrap test imports the MCP SDK, detects an email address with Presidio and the small English spaCy model, and checks the redacted text. It runs locally without Neon or Redis.
-
-## Configure cloud development
-
-On another machine, copy `.env.example` to `.env` in the repository root. Generate independent 32-byte, URL-safe base64 values for the encryption and signing keys. Use private Neon and Upstash connection strings. Track A uses Neon branch `dev-a` and Redis prefix `deva:`. Track B uses `dev-b` and `devb:`. Use the restricted `cordon_app` role for application traffic and the owner connection for migrations.
+CordonPlane is released under the [MIT License](LICENSE).

@@ -1,6 +1,6 @@
 from collections import Counter
 from datetime import timedelta
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID
 
 import httpx
@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, JsonValue, field_validator
 
-from app.audit.writer import append_audit_event
+from app.audit.writer import AuditDecision, append_audit_event
 from app.budget.enforcer import reserve
 from app.core.config import get_settings
 from app.hitl.schemas import ApprovalError
@@ -32,28 +32,39 @@ def get_redactor() -> PresidioPIIRedactor:
     return PresidioPIIRedactor(get_settings().pii_spacy_model)
 
 
-def get_gate(
-    request: Request,
-    redactor: Annotated[PIIRedactorProtocol, Depends(get_redactor)],
-    x_approval_id: Annotated[UUID | None, Header()] = None,
-) -> HITLGateService:
-    settings = get_settings()
-    return HITLGateService(
-        threshold_usd=settings.hitl_threshold_usd,
-        ttl=timedelta(minutes=settings.hitl_ttl_minutes),
-        request_id=request.state.request_id,
-        replay_id=x_approval_id,
-        redactor=redactor,
-    )
-
-
 class InvokeRequest(EvaluationContext):
+    hitl_approval_id: UUID | None = Field(default=None, strict=False)
+
     @field_validator("tenant_id", mode="before")
     @classmethod
     def parse_uuid(cls, value: object) -> UUID:
         if isinstance(value, str):
             return UUID(value)
         raise ValueError("Expected UUID string")
+
+
+def get_gate(
+    body: InvokeRequest,
+    request: Request,
+    redactor: Annotated[PIIRedactorProtocol, Depends(get_redactor)],
+    x_approval_id: Annotated[UUID | None, Header()] = None,
+) -> HITLGateService:
+    if (
+        body.hitl_approval_id
+        and x_approval_id
+        and body.hitl_approval_id != x_approval_id
+    ):
+        from fastapi import HTTPException
+
+        raise HTTPException(422, "Conflicting approval IDs")
+    settings = get_settings()
+    return HITLGateService(
+        threshold_usd=settings.hitl_threshold_usd,
+        ttl=timedelta(minutes=settings.hitl_ttl_minutes),
+        request_id=request.state.request_id,
+        replay_id=body.hitl_approval_id or x_approval_id,
+        redactor=redactor,
+    )
 
 
 class DeniedResponse(BaseModel, extra="forbid"):
@@ -83,6 +94,11 @@ async def invoke_tool(
     gate: Annotated[HITLGateProtocol, Depends(get_gate)],
 ) -> InvokeResponse | JSONResponse:
     principal: Principal = request.state.principal
+    context = EvaluationContext.model_validate(
+        body.model_dump(exclude={"hitl_approval_id"})
+    )
+    counts: Counter[str] = Counter()
+    arguments: JsonValue = {}
     if (body.tenant_id, body.actor_id, body.actor_role) != (
         principal.tenant_id,
         principal.actor_id,
@@ -92,13 +108,14 @@ async def invoke_tool(
             effect="deny", reason="identity_mismatch", evaluated_count=0
         )
     else:
+        arguments, input_counts = await redactor.redact(context.arguments)
+        counts.update(input_counts)
         rules = await fetch_enabled_policies(principal.tenant_id)
-        policy = evaluate_policies(rules, body)
-    counts: Counter[str] = Counter()
+        policy = evaluate_policies(
+            rules, context.model_copy(update={"arguments": arguments})
+        )
 
-    async def audit(
-        outcome: Literal["allow", "deny", "upstream_error"], reason: str
-    ) -> UUID:
+    async def audit(outcome: AuditDecision, reason: str) -> UUID:
         event = await append_audit_event(
             principal.tenant_id,
             actor_id=principal.actor_id,
@@ -106,7 +123,8 @@ async def invoke_tool(
             decision=outcome,
             payload={
                 "request_id": request.state.request_id,
-                "context": body.model_dump(),
+                "pii_redaction": dict(counts),
+                "estimated_cost_usd": context.estimated_cost_usd,
                 "policy": policy.model_dump(),
                 "reason": reason,
             },
@@ -136,17 +154,21 @@ async def invoke_tool(
         url = client.tool_url(body.tool_name)
     except ValueError:
         return await deny("upstream_disallowed")
-    arguments, input_counts = await redactor.redact(body.arguments)
-    counts.update(input_counts)
     if not isinstance(arguments, dict):
         return await deny("invalid_arguments")
     try:
-        hold = await gate.check(body, policy)
+        hold = await gate.check(context, policy)
     except ApprovalError:
-        return await deny("invalid_approval")
+        # A failed replay can only initiate a fresh review, never authorize execution.
+        if not isinstance(gate, HITLGateService) or gate.replay_id is None:
+            return await deny("invalid_approval")
+        gate.replay_id = None
+        hold = await gate.check(context, policy)
+        if hold is None:
+            return await deny("invalid_approval")
     if hold is not None:
         pending = ApprovalHoldResponse(
-            audit_event_id=await audit("allow", "pending_approval"),
+            audit_event_id=await audit("hitl_hold", "pending_approval"),
             policy_decision=policy,
             pii_redaction=dict(counts),
             approval_hold=hold,
