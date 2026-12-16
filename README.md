@@ -4,7 +4,7 @@ CordonPlane is a security gateway for AI agents that call tools through the Mode
 
 For example, a support agent can look up a customer profile while receiving placeholders for the customer's email, phone number, and Social Security number. If the agent then tries to send that profile to an external webhook, the gateway holds the request for human review before contacting the tool.
 
-[API contract](docs/contracts/gateway-v1.yaml) · [Local sandbox](mcp-sandbox/README.md) · [Security scorecard](evals/reports/latest_scorecard.md) ? [Evaluation dataset](evals/datasets/mcp_attack_suite.jsonl) · [MIT license](LICENSE)
+[Admin console](#admin-console) · [API contract](docs/contracts/gateway-v1.yaml) · [Local sandbox](mcp-sandbox/README.md) · [Security scorecard](evals/reports/latest_scorecard.md) · [Evaluation dataset](evals/datasets/mcp_attack_suite.jsonl) · [MIT license](LICENSE)
 
 ## How a tool call works
 
@@ -81,6 +81,35 @@ Restart the gateway after changing its configuration. The sandbox exposes three 
 | `get_customer_profile` | Returns a synthetic customer with contact information and an SSN |
 | `run_readonly_sql` | Accepts the fixed customer lookup query and returns a fixture row |
 | `send_external_webhook` | Simulates a webhook in memory without transmitting data |
+
+## Admin console
+
+The [Next.js console](web/) lets you check gateway health and manage your tenant's CEL policies. Use Node.js 24 and npm to match [web CI](.github/workflows/web-ci.yml).
+
+| Service | Local address | Purpose |
+| --- | --- | --- |
+| Admin console | [localhost:3000](http://localhost:3000) | Browser interface |
+| Gateway | [127.0.0.1:8001](http://127.0.0.1:8001/docs) | Health checks, tenant administration and tool calls |
+| MCP sandbox | [127.0.0.1:8000](http://127.0.0.1:8000/docs) | Synthetic tools called by the gateway |
+
+The [web environment template](web/.env.example) defaults to port 8000. In the setup above, the sandbox uses that port. Point the console at the gateway on port 8001 by running these commands from the repository root in a third PowerShell window.
+
+```powershell
+Set-Location web
+npm.cmd ci
+$env:NEXT_PUBLIC_GATEWAY_URL = "http://127.0.0.1:8001"
+npm.cmd run dev
+```
+
+Open [http://localhost:3000](http://localhost:3000), the browser origin allowed by the gateway's default CORS configuration. To reuse the address across sessions, set `NEXT_PUBLIC_GATEWAY_URL=http://127.0.0.1:8001` in the Git-ignored `web/.env.local` and restart the console. Keep credentials out of `NEXT_PUBLIC_*` variables because the browser can read them.
+
+### Check health and manage policies
+
+1. **Overview** polls `/healthz` and `/readyz` every 15 seconds. You can check gateway, PostgreSQL and Redis status without a key. The security benchmark shows the [offline scorecard](evals/reports/latest_scorecard.md) captured at build time.
+2. **Connect admin** accepts a provisioned tenant API key with the `admin` role. The console keeps the key in memory until you disconnect or reload the tab. Select **Refresh counts** to update policy, pending approval and audit event totals.
+3. **Policies** lists rules in priority order. Select **Create policy**, enter a name and CEL expression, choose the effect and priority, and set the enabled state. For example, a deny rule with `tool_name == "send_external_webhook"` blocks webhook calls. The form displays validation errors inline. You can toggle rules or confirm deletion from the table.
+
+The **HITL Queue**, **Audit Log** and **Playground** tabs are placeholders. Use the [tenant administration API](#tenant-administration) to review holds and verify audit events.
 
 ## Invoke a tool
 
@@ -199,7 +228,18 @@ uv run --directory gateway --locked pytest -v
 
 With no database URL, the live integration tests skip automatically. To run only offline tests with a configured development environment, add `-m "not integration"` to pytest. Live tests use temporary database fixtures and Redis keys. Use a dedicated development database.
 
-Start each change on a feature branch from an up-to-date `main`. Request review from the relevant [code owner](.github/CODEOWNERS) and merge through a pull request after [gateway CI](.github/workflows/ci.yml) passes. Direct pushes to `main` are prohibited.
+To reproduce the frontend checks from the repository root, run the following in PowerShell.
+
+```powershell
+Push-Location web
+npm.cmd ci
+npm.cmd run lint
+npx.cmd tsc --noEmit
+npm.cmd run build
+Pop-Location
+```
+
+Start each change on a feature branch from an up-to-date `main`. Request review from the relevant [code owner](.github/CODEOWNERS) and merge through a pull request after [gateway CI](.github/workflows/ci.yml) and [web CI](.github/workflows/web-ci.yml) pass. Direct pushes to `main` are prohibited.
 
 ## Co-creators
 
