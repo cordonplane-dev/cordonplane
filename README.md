@@ -108,7 +108,11 @@ Open [http://localhost:3000](http://localhost:3000), the browser origin allowed 
 2. **Connect admin** accepts a provisioned tenant API key with the `admin` role. The console keeps the key in memory until you disconnect or reload the tab. Select **Refresh counts** to update policy, pending approval and audit event totals.
 3. **Policies** lists rules in priority order. Select **Create policy**, enter a name and CEL expression, choose the effect and priority, and set the enabled state. For example, a deny rule with `tool_name == "send_external_webhook"` blocks webhook calls. The form displays validation errors inline. You can toggle rules or confirm deletion from the table.
 
-The **HITL Queue**, **Audit Log** and **Playground** tabs are placeholders. Use the [tenant administration API](#tenant-administration) to review holds and verify audit events.
+4. **HITL Queue** shows requests by status. Inspect redacted arguments, add an optional note and approve or reject a pending request. The All filter also includes consumed approvals.
+5. **Audit Log** pages through tenant events. **Verify Hash Chain** checks the entire stored chain and reports the event count and head hash.
+6. **Playground** uses a separate agent key held in memory. Enter the tenant UUID, actor ID and role registered to that key. Selecting a preset immediately sends a request. For a custom call, edit the JSON and select **Send request**. The identity fields above the editor supply the tenant, actor and role.
+
+The presets target the local sandbox. Their expected outcomes assume the [evaluation policies](evals/offline_gateway.py) that permit profile reads and webhooks and deny SQL other than the fixed customer query. For a pending webhook, use **Review in HITL Queue**, approve as an admin of the same tenant, then return to the playground and select **Replay Approved Call**. Editing the request clears the saved response. Use **Clear session** or reload the tab to clear the agent key.
 
 ## Invoke a tool
 
