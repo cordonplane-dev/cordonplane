@@ -526,35 +526,29 @@ components:
     PolicyPatch:
       properties:
         name:
-          anyOf:
-          - type: string
-          - type: 'null'
+          type: string
+          minLength: 1
           title: Name
         cel_expression:
-          anyOf:
-          - type: string
-          - type: 'null'
+          type: string
           title: Cel Expression
         effect:
-          anyOf:
-          - type: string
-            enum:
-            - allow
-            - deny
-          - type: 'null'
+          type: string
+          enum:
+          - allow
+          - deny
           title: Effect
         priority:
-          anyOf:
-          - type: integer
-          - type: 'null'
+          type: integer
+          maximum: 2147483647.0
+          minimum: -2147483648.0
           title: Priority
         enabled:
-          anyOf:
-          - type: boolean
-          - type: 'null'
+          type: boolean
           title: Enabled
       additionalProperties: false
       type: object
+      minProperties: 1
       title: PolicyPatch
     PolicyRule:
       properties:
