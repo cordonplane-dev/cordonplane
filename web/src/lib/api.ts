@@ -1,5 +1,5 @@
 export const gateway = (
-  process.env.NEXT_PUBLIC_GATEWAY_URL || "http://localhost:8000"
+  process.env.NEXT_PUBLIC_GATEWAY_URL || "http://127.0.0.1:8001"
 ).replace(/\/+$/, "");
 
 export type PolicyInput = {

@@ -1,8 +1,8 @@
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.audit.writer import AuditDecision
 from app.policy.engine import validate_expression
@@ -23,7 +23,17 @@ class PolicyInput(StrictModel):
         return value
 
 
+def _patch_schema(schema: dict[str, Any]) -> None:
+    # Omitted fields keep their stored values. Supplied fields follow PolicyInput.
+    fields = PolicyInput.model_json_schema()["properties"]
+    for field in fields.values():
+        field.pop("default", None)
+    schema.update(properties=fields, minProperties=1)
+
+
 class PolicyPatch(StrictModel):
+    model_config = ConfigDict(json_schema_extra=_patch_schema)
+
     name: str | None = None
     cel_expression: str | None = None
     effect: Effect | None = None

@@ -92,16 +92,15 @@ The [Next.js console](web/) lets you check gateway health and manage your tenant
 | Gateway | [127.0.0.1:8001](http://127.0.0.1:8001/docs) | Health checks, tenant administration and tool calls |
 | MCP sandbox | [127.0.0.1:8000](http://127.0.0.1:8000/docs) | Synthetic tools called by the gateway |
 
-The [web environment template](web/.env.example) defaults to port 8000. In the setup above, the sandbox uses that port. Point the console at the gateway on port 8001 by running these commands from the repository root in a third PowerShell window.
+The console connects to the gateway at `http://127.0.0.1:8001` by default. Start it from the repository root in a third PowerShell window.
 
 ```powershell
 Set-Location web
 npm.cmd ci
-$env:NEXT_PUBLIC_GATEWAY_URL = "http://127.0.0.1:8001"
 npm.cmd run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000), the browser origin allowed by the gateway's default CORS configuration. To reuse the address across sessions, set `NEXT_PUBLIC_GATEWAY_URL=http://127.0.0.1:8001` in the Git-ignored `web/.env.local` and restart the console. Keep credentials out of `NEXT_PUBLIC_*` variables because the browser can read them.
+Open [http://localhost:3000](http://localhost:3000), the browser origin allowed by the gateway's default CORS configuration. If your gateway runs elsewhere, set `NEXT_PUBLIC_GATEWAY_URL` in the Git-ignored `web/.env.local` using the [web environment template](web/.env.example) and restart the console. Keep credentials out of `NEXT_PUBLIC_*` variables because the browser can read them.
 
 ### Check health and manage policies
 
