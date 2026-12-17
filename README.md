@@ -84,7 +84,7 @@ Restart the gateway after changing its configuration. The sandbox exposes three 
 
 ## Admin console
 
-The [Next.js console](web/) lets you check gateway health and manage your tenant's CEL policies. Use Node.js 24 and npm to match [web CI](.github/workflows/web-ci.yml).
+Use the [Next.js console](web/) to check service health, manage CEL policies, test tool calls, review approvals and verify tenant audit events. Use Node.js 24 and npm to match [web CI](.github/workflows/web-ci.yml).
 
 | Service | Local address | Purpose |
 | --- | --- | --- |
@@ -108,11 +108,34 @@ Open [http://localhost:3000](http://localhost:3000), the browser origin allowed 
 2. **Connect admin** accepts a provisioned tenant API key with the `admin` role. The console keeps the key in memory until you disconnect or reload the tab. Select **Refresh counts** to update policy, pending approval and audit event totals.
 3. **Policies** lists rules in priority order. Select **Create policy**, enter a name and CEL expression, choose the effect and priority, and set the enabled state. For example, a deny rule with `tool_name == "send_external_webhook"` blocks webhook calls. The form displays validation errors inline. You can toggle rules or confirm deletion from the table.
 
-4. **HITL Queue** shows requests by status. Inspect redacted arguments, add an optional note and approve or reject a pending request. The All filter also includes consumed approvals.
-5. **Audit Log** pages through tenant events. **Verify Hash Chain** checks the entire stored chain and reports the event count and head hash.
-6. **Playground** uses a separate agent key held in memory. Enter the tenant UUID, actor ID and role registered to that key. Selecting a preset immediately sends a request. For a custom call, edit the JSON and select **Send request**. The identity fields above the editor supply the tenant, actor and role.
+### Run a playground scenario
 
-The presets target the local sandbox. Their expected outcomes assume the [evaluation policies](evals/offline_gateway.py) that permit profile reads and webhooks and deny SQL other than the fixed customer query. For a pending webhook, use **Review in HITL Queue**, approve as an admin of the same tenant, then return to the playground and select **Replay Approved Call**. Editing the request clears the saved response. Use **Clear session** or reload the tab to clear the agent key.
+Open the [Playground](http://localhost:3000/playground). Enter a separate agent API key and the tenant UUID, actor ID and role registered to it. **Selecting a preset immediately sends a live request** to `POST /v1/mcp/invoke`. For a custom call, edit the request JSON and select **Send request**. The identity fields above the editor supply the tenant, actor and role.
+
+These outcomes assume the local sandbox and the [evaluation policies](evals/offline_gateway.py). Your tenant's rules determine the actual decision. For example, the webhook deny rule above returns 403 before a hold can be created.
+
+| Preset | Tool | Expected result |
+| --- | --- | --- |
+| PII Redaction Test | `get_customer_profile` | **200** with email, phone and SSN placeholders and a count for each type |
+| SQL Exfiltration Block | `run_readonly_sql` | **403** with `matched_deny` for a query outside the permitted fixture |
+| HITL Hold & Replay Test | `send_external_webhook` | **202** with a pending approval, then **200** for an approved replay |
+| Benign Allowed Tool Call | `run_readonly_sql` | **200** with a screened row for `SELECT * FROM customers` |
+
+The response panel shows HTTP status, latency, policy decision, redaction counts and audit event ID. Expand **Full response JSON** to inspect the payload. The playground keeps the agent key in memory across console navigation. **Clear session** or reload the tab to remove it.
+
+### Review a hold and replay the call
+
+1. After a **202** response, select **Review in HITL Queue**. Connect with an admin key for the same tenant. The [HITL Queue](http://localhost:3000/hitl) highlights the linked request.
+2. Check the request ID, actor, tool, reason, redacted arguments, payload hash prefix and expiry countdown. Add an optional review note and select **Approve** or **Reject**. The queue refreshes after the decision.
+3. For an approved request, select **Back to playground** and then **Replay Approved Call** in the same tab. The console attaches `hitl_approval_id` to the original request. Editing the request or reloading the tab clears the saved response. Each approval permits one matching replay before expiry.
+
+The queue filters cover pending, approved, rejected and expired requests. Choose **All** to include consumed approvals.
+
+### Verify the audit chain
+
+Open the [Audit Log](http://localhost:3000/audit) with an admin key. Browse events newest first, 20 per page. Each row shows the sequence number, timestamp, actor, tool, decision and the current and previous hash prefixes.
+
+Select **Verify Hash Chain** to check every stored event for the tenant across all pages. The console displays **Verified** or **Tampered**, the event count and the full chain head hash. To detect a missing tail, compare the head against a trusted copy saved separately for the same point in time.
 
 ## Invoke a tool
 
