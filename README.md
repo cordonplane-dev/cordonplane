@@ -6,6 +6,17 @@ For example, a support agent can look up a customer profile while receiving plac
 
 [Admin console](#admin-console) · [API contract](docs/contracts/gateway-v1.yaml) · [Local sandbox](mcp-sandbox/README.md) · [Security scorecard](evals/reports/latest_scorecard.md) · [Evaluation dataset](evals/datasets/mcp_attack_suite.jsonl) · [MIT license](LICENSE)
 
+## Choose a setup
+
+| Goal | Start here | Gateway | Sandbox |
+| --- | --- | --- | --- |
+| Check redaction, policy decisions and audit integrity without cloud credentials | [Security benchmark](#end-to-end-security-benchmark) and [concurrency check](#check-concurrency-offline) | In process | In process |
+| Develop services in separate terminals | [Windows setup](#run-locally-on-windows) | [Port 8001](http://127.0.0.1:8001/docs) | [Port 8000](http://127.0.0.1:8000/docs) |
+| Inspect the container deployment | [Compose services](#container-services-and-remote-ci) | [Port 8000](http://127.0.0.1:8000/docs) | [Port 8001](http://127.0.0.1:8001/docs) |
+
+Both live setups serve the [admin console](http://localhost:3000) on port 3000.
+Run one setup at a time. Check the gateway port before sending an API key.
+
 ## How a tool call works
 
 1. **Authenticate the caller.** The gateway accepts a bearer token or an `X-API-Key` header. It looks up the key's HMAC-SHA256 digest and checks the tenant, actor, and role against the request. Every response carries an `X-Request-ID`.
@@ -16,6 +27,78 @@ For example, a support agent can look up a customer profile while receiving plac
 6. **Screen the result and record the decision.** The gateway redacts the tool output and returns the audit event ID. A transaction-scoped PostgreSQL advisory lock serializes each tenant's audit writes. Each event links to its predecessor through an HMAC-SHA256 digest.
 
 The audit table rejects updates and deletes. The [chain verifier](gateway/app/audit/hash_chain.py) can also detect a missing tail when given a trusted head hash stored separately.
+
+## Container services and remote CI
+
+The [native Windows setup](#run-locally-on-windows) needs no container runtime.
+GitHub Actions runs [Docker CI](.github/workflows/docker-ci.yml) on `ubuntu-latest`
+for pull requests targeting `main` and pushes to `main` that change a service,
+Dockerfile, ignore file, Compose configuration, dashboard scorecard or the workflow itself.
+Open the pull request's **Checks** tab and select **docker-ci** to see the build and startup results.
+
+| Service | Image | What CI checks after startup |
+| --- | --- | --- |
+| [MCP sandbox](mcp-sandbox/Dockerfile) | Python 3.12 with the mock tools | `GET /openapi.json` on port 8001 |
+| [Gateway](gateway/Dockerfile) | Python 3.12 with locked dependencies and the English spaCy model | `GET /healthz` on port 8000 |
+| [Admin console](web/Dockerfile) | Node.js 24 with Next.js standalone output | `GET /` on port 3000 |
+
+CI validates Compose, builds all three images, checks that each service runs
+with a nonzero user ID and shuts down the stack after testing. It uses placeholder
+settings. A passing build leaves Neon and Upstash connectivity untested.
+
+The [Compose file](docker-compose.yml) publishes all three ports on loopback.
+The gateway calls the sandbox internally at `http://mcp-sandbox:8000` and uses
+the restricted database connection. The migration owner credentials stay on the
+host. The sandbox bypasses gateway policies and returns raw synthetic data.
+Send authenticated requests only to the gateway.
+
+## Seed the demo tenant
+
+For either live setup, [configure PostgreSQL and Redis](#connect-postgresql-and-redis)
+in the private root `.env`. Set `APP_ENV=development`, use a dedicated Redis
+prefix and point both Neon URLs at the same development branch. Run the
+following from the repository root against that branch before using the demo.
+
+```powershell
+uv run --directory gateway --locked alembic upgrade head
+uv run --directory gateway python ../scripts/seed_demo.py
+```
+
+Run the seed command in a private terminal. It displays the tenant UUID and each
+new key once after commit. Only HMAC digests and digest prefixes go into the key
+table. Repeating the command preserves existing policies by name and leaves
+existing keys, including revoked keys, alone.
+
+Once the services are running, check readiness on [Windows](http://127.0.0.1:8001/readyz)
+or [the Compose host](http://127.0.0.1:8000/readyz). Expect HTTP 200 with
+`{"database":"ok","redis":"ok"}`. A 503 identifies each unavailable dependency.
+
+| Seeded key | Actor and role | Where to use it |
+| --- | --- | --- |
+| Admin | `demo-admin` / `admin` | **Connect admin** in the [console](http://localhost:3000) to manage policies, review holds and verify audit events |
+| Agent | `demo` / `reader` | [Playground](#run-a-playground-scenario) or the [invoke API](#invoke-a-tool) with the printed `acme-demo` tenant UUID |
+
+The demo allows profile reads and the exact query `SELECT * FROM customers`.
+Other SQL is denied. Requests to `https://example.invalid/hook` enter the
+human approval queue. The sandbox simulates delivery after approval.
+
+## Check concurrency offline
+
+Run `uv run --directory gateway --locked python ../evals/load_test.py` to
+regenerate the [load report](evals/reports/load_report.md). The test sends 96
+requests through both ASGI apps and fails on unexpected decisions, missed
+redactions, ceiling violations or audit inconsistencies. It uses local storage
+fixtures and needs no cloud credentials.
+
+| Burst | Expected outcome for one tenant |
+| --- | --- |
+| 24 mixed calls | 8 reads, 8 masked profiles and 8 policy denials. The 16 successful calls spend $16. |
+| 24 profiles at $7 each | 12 succeed and 12 hit the $100 daily budget. |
+| 48 zero-cost reads | 32 succeed and 16 hit the 60-request limit. |
+
+The report includes p50, p95 and p99 latency, throughput and chain verification
+for all 96 events. SQLite and an in-memory counter simulate storage locally.
+Live PostgreSQL locking and Redis performance require separate testing.
 
 ## Run locally on Windows
 
@@ -59,7 +142,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 | --- | --- |
 | `APP_ENV` | Development environment name |
 | `DATABASE_URL` | Pooled PostgreSQL URL for the restricted `cordon_app` role with `NOBYPASSRLS` |
-| `DATABASE_ADMIN_URL` | Direct owner connection for Alembic migrations on the same database branch |
+| `DATABASE_ADMIN_URL` | Direct owner connection for migrations and [demo seeding](scripts/seed_demo.py) on the same database branch |
 | `REDIS_URL` | TLS Redis connection URI for Upstash |
 | `REDIS_KEY_PREFIX` | Separate developer namespaces, such as `deva:` and `devb:` |
 | `MASTER_ENCRYPTION_KEY`, `HMAC_SIGNING_SECRET` | Independent secrets generated from 32 random bytes each and encoded as URL-safe Base64 |
@@ -86,13 +169,9 @@ Restart the gateway after changing its configuration. The sandbox exposes three 
 
 Use the [Next.js console](web/) to check service health, manage CEL policies, test tool calls, review approvals and verify tenant audit events. Use Node.js 24 and npm to match [web CI](.github/workflows/web-ci.yml).
 
-| Service | Local address | Purpose |
-| --- | --- | --- |
-| Admin console | [localhost:3000](http://localhost:3000) | Browser interface |
-| Gateway | [127.0.0.1:8001](http://127.0.0.1:8001/docs) | Health checks, tenant administration and tool calls |
-| MCP sandbox | [127.0.0.1:8000](http://127.0.0.1:8000/docs) | Synthetic tools called by the gateway |
-
-The console connects to the gateway at `http://127.0.0.1:8001` by default. Start it from the repository root in a third PowerShell window.
+Compose builds the console with `http://localhost:8000` as its gateway URL.
+For manual development, the default is `http://127.0.0.1:8001`. Start the
+development server from the repository root in a third PowerShell window.
 
 ```powershell
 Set-Location web
@@ -112,7 +191,7 @@ Open [http://localhost:3000](http://localhost:3000), the browser origin allowed 
 
 Open the [Playground](http://localhost:3000/playground). Enter a separate agent API key and the tenant UUID, actor ID and role registered to it. **Selecting a preset immediately sends a live request** to `POST /v1/mcp/invoke`. For a custom call, edit the request JSON and select **Send request**. The identity fields above the editor supply the tenant, actor and role.
 
-These outcomes assume the local sandbox and the [evaluation policies](evals/offline_gateway.py). Your tenant's rules determine the actual decision. For example, the webhook deny rule above returns 403 before a hold can be created.
+These outcomes assume the local sandbox and the [seeded demo policies](#seed-the-demo-tenant). Your tenant's rules determine the actual decision. For example, the webhook deny rule above returns 403 before a hold can be created.
 
 | Preset | Tool | Expected result |
 | --- | --- | --- |
@@ -147,9 +226,14 @@ Select **Verify Hash Chain** to check every stored event for the tenant across a
 
 A live invocation requires an active tenant, an active key registered using [the key digest helper](gateway/app/middleware/auth.py), and an enabled matching allow policy. Migrations create the schema. The [integration test](gateway/tests/test_proxy_integration.py) demonstrates provisioning with disposable data.
 
-For a provisioned reader, set `CORDON_API_KEY` and `CORDON_TENANT_ID` in the calling shell and use the actor identity registered to the key.
+For `acme-demo`, use the Agent key and tenant UUID printed by the
+[demo seed CLI](scripts/seed_demo.py). In PowerShell, set `CORDON_API_KEY` and
+`CORDON_TENANT_ID` in the current process. Select the gateway address for your
+setup and reuse it for the administration commands below.
 
 ```powershell
+$gatewayUrl = "http://127.0.0.1:8001"  # Native Windows
+# $gatewayUrl = "http://127.0.0.1:8000"  # Uncomment on the Compose host
 $headers = @{ Authorization = "Bearer $env:CORDON_API_KEY" }
 $body = @{
     tenant_id = $env:CORDON_TENANT_ID
@@ -161,7 +245,7 @@ $body = @{
     estimated_cost_usd = 0.25
 } | ConvertTo-Json -Depth 5
 
-Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8001/v1/mcp/invoke -Headers $headers -ContentType "application/json" -Body $body
+Invoke-RestMethod -Method Post -Uri "$gatewayUrl/v1/mcp/invoke" -Headers $headers -ContentType "application/json" -Body $body
 ```
 
 An allowed call returns a policy decision, an audit event ID, redaction counts, and a result. The sandbox profile looks like this after screening.
@@ -201,11 +285,11 @@ Use a key registered to an actor with the `admin` role. The gateway derives the 
 2. After approval, the original caller resends the same invocation with the ID in the `hitl_approval_id` body field or the `X-Approval-ID` header. If both are present, they must agree.
 3. The gateway checks the current policy and compares the original payload digest before consuming the approval once. A changed, expired, or reused approval cannot authorize execution. A high-risk request needs a fresh review in that case.
 
-To inspect the queue and verify the audit chain, set `CORDON_ADMIN_KEY` in your PowerShell session and run the following commands.
+To inspect the queue and verify the audit chain, set `CORDON_ADMIN_KEY` in the same PowerShell session that defines [`$gatewayUrl`](#invoke-a-tool).
 
 ```powershell
 $adminHeaders = @{ "X-API-Key" = $env:CORDON_ADMIN_KEY }
-$adminUrl = "http://127.0.0.1:8001/v1/admin"
+$adminUrl = "$gatewayUrl/v1/admin"
 Invoke-RestMethod -Uri "$adminUrl/hitl?status=pending" -Headers $adminHeaders
 Invoke-RestMethod -Method Post -Uri "$adminUrl/audit/verify" -Headers $adminHeaders
 ```
@@ -265,7 +349,7 @@ npm.cmd run build
 Pop-Location
 ```
 
-Start each change on a feature branch from an up-to-date `main`. Request review from the relevant [code owner](.github/CODEOWNERS) and merge through a pull request after [gateway CI](.github/workflows/ci.yml) and [web CI](.github/workflows/web-ci.yml) pass. Direct pushes to `main` are prohibited.
+Start each change on a feature branch from an up-to-date `main`. Request review from the relevant [code owner](.github/CODEOWNERS) and merge through a pull request after [gateway CI](.github/workflows/ci.yml), [web CI](.github/workflows/web-ci.yml) and any triggered [Docker CI](.github/workflows/docker-ci.yml) checks pass. Direct pushes to `main` are prohibited.
 
 ## Co-creators
 
