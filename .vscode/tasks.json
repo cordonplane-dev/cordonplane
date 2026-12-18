@@ -1,0 +1,23 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "CordonPlane: Build and start",
+      "type": "docker-compose",
+      "dockerCompose": {
+        "files": ["${workspaceFolder}/docker-compose.yml"],
+        "up": { "build": true, "detached": true, "customOptions": "--wait" }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "CordonPlane: Stop",
+      "type": "docker-compose",
+      "dockerCompose": {
+        "files": ["${workspaceFolder}/docker-compose.yml"],
+        "down": { "removeVolumes": false }
+      },
+      "problemMatcher": []
+    }
+  ]
+}

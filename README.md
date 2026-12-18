@@ -69,6 +69,18 @@ Compose keeps the sandbox internal. To expose its docs on localhost port 8001,
 use `docker compose -f docker-compose.yml -f docker-compose.sandbox.yml up --build`.
 Run `docker compose down` before switching to the manual port layout below.
 
+### Run Compose in Antigravity
+
+Open the repository root in Antigravity with Docker and Container Tools enabled.
+The [workspace tasks](.vscode/tasks.json) use the extension's Compose task provider.
+It needs a Compose CLI and a running Linux container engine. Check the active
+context in the Containers view before starting. Use only a trusted engine because
+the gateway receives development credentials.
+
+After migration and seeding, select **Terminal → Run Task → CordonPlane: Build and start**.
+Inspect the three services in the Containers view and check `/readyz`. Select
+**CordonPlane: Stop** from the same task menu to shut down the project.
+
 ### Check concurrency offline
 
 Run `uv run --directory gateway --locked python ../evals/load_test.py` to
