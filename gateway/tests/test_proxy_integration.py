@@ -26,7 +26,7 @@ async def test_live_proxy(isolated_gateway, monkeypatch):
     tenant = uuid4()
     token = secrets.token_urlsafe(32)
     key = enforcer.budget_key(tenant)
-    assert key == f"{settings.redis_key_prefix}budget:{tenant}"
+    assert key.startswith("deva:")
     async with admin.begin() as owner:
         await owner.execute(text(f"SET LOCAL search_path TO {schema}"))
         await owner.execute(

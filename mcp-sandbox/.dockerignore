@@ -1,9 +1,0 @@
-**
-!server.py
-**/.env*
-**/.git
-**/.venv
-**/__pycache__
-**/node_modules
-**/.next
-**/*.pyc
