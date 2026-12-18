@@ -379,6 +379,349 @@ paths:
       security:
       - BearerAuth: []
       - ApiKeyAuth: []
+  /v1/admin/providers:
+    get:
+      tags:
+      - Administration
+      summary: Providers
+      operationId: providers_v1_admin_providers_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/ProviderView'
+                type: array
+                title: Response Providers V1 Admin Providers Get
+        '401':
+          description: Missing or invalid gateway credential.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '403':
+          description: Administrator role required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '422':
+          description: Invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '503':
+          description: Gateway dependency unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+    post:
+      tags:
+      - Administration
+      summary: Configure
+      operationId: configure_v1_admin_providers_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderInput'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderView'
+        '422':
+          description: Invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '401':
+          description: Missing or invalid gateway credential.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '403':
+          description: Administrator role required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '503':
+          description: Gateway dependency unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+  /v1/admin/providers/{id}:
+    patch:
+      tags:
+      - Administration
+      summary: Change
+      operationId: change_v1_admin_providers__id__patch
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProviderPatch'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderView'
+        '422':
+          description: Invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '401':
+          description: Missing or invalid gateway credential.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '403':
+          description: Administrator role required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '503':
+          description: Gateway dependency unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '404':
+          description: Provider unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+    delete:
+      tags:
+      - Administration
+      summary: Remove
+      operationId: remove_v1_admin_providers__id__delete
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '401':
+          description: Missing or invalid gateway credential.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '403':
+          description: Administrator role required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '503':
+          description: Gateway dependency unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '404':
+          description: Provider unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+  /v1/chat/completions:
+    post:
+      tags:
+      - LLM
+      summary: Chat
+      operationId: chat_v1_chat_completions_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Completion'
+        required: true
+      responses:
+        '200':
+          description: Provider JSON or incremental SSE when stream is true.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenAICompletion'
+            text/event-stream:
+              schema:
+                type: string
+        '422':
+          description: Invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '401':
+          description: Missing or invalid gateway credential.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '403':
+          description: Denied by CEL policy.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '503':
+          description: Gateway dependency unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '404':
+          description: Provider unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '429':
+          description: Budget or rate limit exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '502':
+          description: Provider failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      description: Use a tenant gateway key. The gateway injects provider credentials and the Anthropic version.
+        Streaming errors after headers use an SSE error event.
+  /v1/messages:
+    post:
+      tags:
+      - LLM
+      summary: Messages
+      operationId: messages_v1_messages_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Completion'
+              required:
+              - max_tokens
+              properties:
+                max_tokens:
+                  type: integer
+              not:
+                required:
+                - stream_options
+        required: true
+      responses:
+        '200':
+          description: Provider JSON or incremental SSE when stream is true.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnthropicMessage'
+            text/event-stream:
+              schema:
+                type: string
+        '422':
+          description: Invalid request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '401':
+          description: Missing or invalid gateway credential.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '403':
+          description: Denied by CEL policy.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '503':
+          description: Gateway dependency unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '404':
+          description: Provider unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '429':
+          description: Budget or rate limit exceeded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '502':
+          description: Provider failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      description: Use a tenant gateway key. The gateway injects provider credentials and the Anthropic version.
+        Streaming errors after headers use an SSE error event.
 components:
   securitySchemes:
     BearerAuth: {type: http, scheme: bearer}
@@ -479,6 +822,8 @@ components:
       properties:
         id: { type: string, format: uuid }
         tenant_id: { type: string, format: uuid }
+        llm_usage:
+          $ref: '#/components/schemas/LLMUsage'
         seq: { type: integer, minimum: 1 }
         actor_id: { type: string }
         tool_name: { type: string }
@@ -681,3 +1026,262 @@ components:
       - event_count
       title: Verification
     JsonValue: {}
+    ProviderInput:
+      properties:
+        provider:
+          type: string
+          enum:
+          - openai
+          - anthropic
+          title: Provider
+        api_key:
+          type: string
+          maxLength: 1024
+          minLength: 12
+          format: password
+          title: Api Key
+          writeOnly: true
+        key_label:
+          type: string
+          pattern: ^[a-zA-Z0-9_.-]{1,64}$
+          title: Key Label
+          default: default
+        upstream_base_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Upstream Base Url
+          description: Only the provider default is accepted. OpenAI uses https://api.openai.com and Anthropic uses
+            https://api.anthropic.com.
+      additionalProperties: false
+      type: object
+      required:
+      - provider
+      - api_key
+      title: ProviderInput
+    ProviderView:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        provider:
+          type: string
+          enum:
+          - openai
+          - anthropic
+          title: Provider
+        key_label:
+          type: string
+          title: Key Label
+        key_last4:
+          type: string
+          title: Key Last4
+          description: Only the final four characters of the key.
+        upstream_base_url:
+          type: string
+          title: Upstream Base Url
+        is_active:
+          type: boolean
+          title: Is Active
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+      type: object
+      required:
+      - id
+      - provider
+      - key_label
+      - key_last4
+      - upstream_base_url
+      - is_active
+      - created_at
+      - updated_at
+      title: ProviderView
+    ProviderPatch:
+      properties:
+        api_key:
+          anyOf:
+          - type: string
+            maxLength: 1024
+            minLength: 12
+            format: password
+            writeOnly: true
+          - type: 'null'
+          title: Api Key
+        is_active:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Is Active
+      additionalProperties: false
+      type: object
+      title: ProviderPatch
+      anyOf:
+      - required:
+        - api_key
+        properties:
+          api_key:
+            type: string
+      - required:
+        - is_active
+        properties:
+          is_active:
+            type: boolean
+    Message:
+      properties:
+        role:
+          type: string
+          enum:
+          - system
+          - user
+          - assistant
+          - developer
+          - tool
+          - function
+          title: Role
+        content:
+          anyOf:
+          - type: string
+          - items:
+              additionalProperties:
+                $ref: '#/components/schemas/JsonValue'
+              type: object
+            type: array
+          - type: 'null'
+          title: Content
+      additionalProperties: true
+      type: object
+      required:
+      - role
+      title: Message
+    Completion:
+      properties:
+        model:
+          type: string
+          pattern: ^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$
+          title: Model
+        messages:
+          items:
+            $ref: '#/components/schemas/Message'
+          type: array
+          maxItems: 256
+          minItems: 1
+          title: Messages
+        max_tokens:
+          anyOf:
+          - type: integer
+            exclusiveMinimum: 0.0
+          - type: 'null'
+          title: Max Tokens
+        max_completion_tokens:
+          type: integer
+          exclusiveMinimum: 0.0
+          title: Max Completion Tokens
+        stream:
+          type: boolean
+          title: Stream
+          default: false
+        stream_options:
+          anyOf:
+          - additionalProperties:
+              type: boolean
+            type: object
+          - type: 'null'
+          title: Stream Options
+        n:
+          type: integer
+          const: 1
+          title: N
+          default: 1
+      additionalProperties: true
+      type: object
+      required:
+      - model
+      - messages
+      title: Completion
+      description: Single output only. max_tokens and max_completion_tokens are mutually exclusive and limited by
+        LLM_MAX_TOKENS (default 4096). The path selects the provider.
+      not:
+        required:
+        - max_tokens
+        - max_completion_tokens
+    GatewayError:
+      type: object
+      required:
+      - detail
+      properties:
+        detail:
+          type: string
+    LLMUsage:
+      type:
+      - object
+      - 'null'
+      properties:
+        provider:
+          type: string
+        model:
+          type: string
+        stream:
+          type: boolean
+        input_tokens:
+          type:
+          - integer
+          - 'null'
+        output_tokens:
+          type:
+          - integer
+          - 'null'
+        cost_usd:
+          type: number
+        redaction_counts:
+          type: object
+        latency_ms:
+          type: integer
+        decision:
+          type: string
+        reason:
+          type: string
+        estimated:
+          type: boolean
+    OpenAICompletion:
+      type: object
+      additionalProperties: true
+      properties:
+        id:
+          type: string
+        model:
+          type: string
+        choices:
+          type: array
+          items: {}
+        usage:
+          type: object
+          properties:
+            prompt_tokens:
+              type: integer
+            completion_tokens:
+              type: integer
+    AnthropicMessage:
+      type: object
+      additionalProperties: true
+      properties:
+        id:
+          type: string
+        model:
+          type: string
+        content:
+          type: array
+          items: {}
+        usage:
+          type: object
+          properties:
+            input_tokens:
+              type: integer
+            output_tokens:
+              type: integer

@@ -13,9 +13,22 @@ async def request_context(
     request.state.request_id = str(uuid4())
     try:
         if request.url.path.startswith("/v1/admin/") or (
-            request.method == "POST" and request.url.path == "/v1/mcp/invoke"
+            request.method == "POST"
+            and request.url.path
+            in {"/v1/mcp/invoke", "/v1/chat/completions", "/v1/messages"}
         ):
-            principal = await authenticate(request.headers)
+            raw_provider_key = request.url.path in {
+                "/v1/chat/completions",
+                "/v1/messages",
+            } and (
+                request.headers.get("authorization", "")
+                .lower()
+                .startswith("bearer sk-")
+                or request.headers.get("x-api-key", "").lower().startswith("sk-")
+            )
+            principal = (
+                None if raw_provider_key else await authenticate(request.headers)
+            )
             if principal is None:
                 return JSONResponse(
                     {"detail": "Unauthorized"},

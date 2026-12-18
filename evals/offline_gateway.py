@@ -37,7 +37,7 @@ CREATE TABLE policies(id UUIDTEXT PRIMARY KEY,tenant_id UUIDTEXT,name TEXT,cel_e
     effect TEXT,priority INTEGER,enabled BOOLVAL);
 CREATE TABLE audit_events(id UUIDTEXT PRIMARY KEY,tenant_id UUIDTEXT,seq INTEGER,actor_id TEXT,
     tool_name TEXT,decision TEXT,payload_sha256 TEXT,prev_hash TEXT,event_hash TEXT,
-    created_at DATETIMEVAL,UNIQUE(tenant_id,seq));
+    created_at DATETIMEVAL,llm_usage JSONVAL,UNIQUE(tenant_id,seq));
 CREATE TABLE hitl_approvals(id UUIDTEXT PRIMARY KEY,tenant_id UUIDTEXT,request_id TEXT,
     actor_id TEXT,tool_name TEXT,payload_sha256 TEXT,arguments_redacted JSONVAL,reason TEXT,
     status TEXT DEFAULT 'pending',reviewed_by TEXT,review_note TEXT,expires_at DATETIMEVAL,
@@ -69,6 +69,7 @@ class LocalSessions:
                 sql = (
                     str(statement)
                     .replace(" FOR UPDATE", "")
+                    .replace("CAST(:llm_usage AS jsonb)", ":llm_usage")
                     .replace(
                         "CAST(:arguments_redacted AS jsonb)", ":arguments_redacted"
                     )

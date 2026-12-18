@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     hitl_ttl_minutes: int = Field(default=15, gt=0)
     mcp_upstream: str = "http://127.0.0.1:8000"
     mcp_allowlist: tuple[str, ...] = ("http://127.0.0.1:8000",)
+    llm_max_tokens: int = Field(default=4096, ge=1, le=65536)
     requests_per_minute: int = Field(default=60, ge=1, le=1_000_000_000)
     daily_budget_usd: float = Field(default=100, ge=0, le=1_000_000_000)
 

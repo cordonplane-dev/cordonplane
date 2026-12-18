@@ -35,6 +35,9 @@ def payload_sha256(payload: object) -> str:
 
 def event_hash(event: Mapping[str, object], secret: bytes) -> str:
     data = {key: value for key, value in event.items() if key != "event_hash"}
+    # Pre-vault rows have no usage field in their signed representation.
+    if data.get("llm_usage") is None:
+        data.pop("llm_usage", None)
     return hmac.new(secret, canonical_json(data), hashlib.sha256).hexdigest()
 
 

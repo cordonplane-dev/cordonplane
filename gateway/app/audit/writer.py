@@ -6,7 +6,12 @@ from uuid import UUID, uuid4
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.audit.hash_chain import GENESIS_HASH, event_hash, payload_sha256
+from app.audit.hash_chain import (
+    GENESIS_HASH,
+    canonical_json,
+    event_hash,
+    payload_sha256,
+)
 from app.core.config import get_settings
 from app.core.db import tenant_session
 
@@ -22,6 +27,7 @@ async def append_audit_event(
     tool_name: str,
     decision: AuditDecision,
     payload: object,
+    record_usage: bool = False,
 ) -> dict[str, object]:
     async with tenant_session(tenant_id) as session:
         return await write_event(
@@ -31,6 +37,7 @@ async def append_audit_event(
             tool_name=tool_name,
             decision=decision,
             payload=payload,
+            record_usage=record_usage,
         )
 
 
@@ -42,6 +49,7 @@ async def write_event(
     tool_name: str,
     decision: AuditDecision,
     payload: object,
+    record_usage: bool = False,
 ) -> dict[str, object]:
     secret = get_settings().hmac_signing_secret.get_secret_value().encode()
     digest = payload_sha256(payload)
@@ -72,16 +80,21 @@ async def write_event(
         "prev_hash": head.event_hash if head else GENESIS_HASH,
         "created_at": datetime.now(UTC),
     }
+    if record_usage:
+        event["llm_usage"] = payload
     event["event_hash"] = event_hash(event, secret)
     result = await session.execute(
         text("""
         INSERT INTO audit_events
             (id, tenant_id, seq, actor_id, tool_name, decision, payload_sha256,
-             prev_hash, event_hash, created_at)
+             prev_hash, event_hash, created_at, llm_usage)
         VALUES (:id, :tenant_id, :seq, :actor_id, :tool_name, :decision, :payload_sha256,
-                :prev_hash, :event_hash, :created_at)
+                :prev_hash, :event_hash, :created_at, CAST(:llm_usage AS jsonb))
         RETURNING *
     """),
-        event,
+        {
+            **event,
+            "llm_usage": canonical_json(payload).decode() if record_usage else None,
+        },
     )
     return dict(result.mappings().one())
