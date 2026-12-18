@@ -216,18 +216,27 @@ export function Console({ children }: { children: React.ReactNode }) {
               <SlidersHorizontal />
               Policies
             </Link>
-            <span aria-disabled="true">
+            <Link
+              href="/hitl"
+              aria-current={path === "/hitl" ? "page" : undefined}
+            >
               <ClipboardCheck />
-              HITL Queue<small>Soon</small>
-            </span>
-            <span aria-disabled="true">
+              HITL Queue
+            </Link>
+            <Link
+              href="/audit"
+              aria-current={path === "/audit" ? "page" : undefined}
+            >
               <FileClock />
-              Audit Log<small>Soon</small>
-            </span>
-            <span aria-disabled="true">
+              Audit Log
+            </Link>
+            <Link
+              href="/playground"
+              aria-current={path === "/playground" ? "page" : undefined}
+            >
               <FlaskConical />
-              Playground<small>Soon</small>
-            </span>
+              Playground
+            </Link>
           </nav>
         </div>
       </header>
