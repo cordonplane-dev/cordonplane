@@ -6,6 +6,17 @@ For example, a support agent can look up a customer profile while receiving plac
 
 [Admin console](#admin-console) · [API contract](docs/contracts/gateway-v1.yaml) · [Local sandbox](mcp-sandbox/README.md) · [Security scorecard](evals/reports/latest_scorecard.md) · [Evaluation dataset](evals/datasets/mcp_attack_suite.jsonl) · [MIT license](LICENSE)
 
+## Choose a setup
+
+| Goal | Start here | Gateway | Sandbox |
+| --- | --- | --- | --- |
+| Check redaction, policy decisions and audit integrity without cloud credentials | [Security benchmark](#end-to-end-security-benchmark) and [concurrency check](#check-concurrency-offline) | In process | In process |
+| Run the full demo with Neon and Upstash | [Docker Compose](#run-the-container-demo) | [Port 8000](http://127.0.0.1:8000/docs) | Internal by default |
+| Develop services in separate terminals | [Windows setup](#run-locally-on-windows) | [Port 8001](http://127.0.0.1:8001/docs) | [Port 8000](http://127.0.0.1:8000/docs) |
+
+Both live setups serve the [admin console](http://localhost:3000) on port 3000.
+Run one setup at a time. Check the gateway port before sending an API key.
+
 ## How a tool call works
 
 1. **Authenticate the caller.** The gateway accepts a bearer token or an `X-API-Key` header. It looks up the key's HMAC-SHA256 digest and checks the tenant, actor, and role against the request. Every response carries an `X-Request-ID`.
@@ -19,7 +30,9 @@ The audit table rejects updates and deletes. The [chain verifier](gateway/app/au
 
 ## Run the container demo
 
-From the repository root, configure the private `.env` using `.env.example`. Set
+Install Docker with Compose v2 and [uv](https://docs.astral.sh/uv/). From the
+repository root, follow [Connect PostgreSQL and Redis](#connect-postgresql-and-redis)
+through creation of the `cordon_app` role, then return here. Set
 `APP_ENV=development` and check that both Neon URLs point to the intended
 development branch. Use a dedicated Upstash key prefix. The following commands
 apply migrations and seed that database, then start three non-root containers.
@@ -29,7 +42,9 @@ The owner connection stays on the host.
 uv run --directory gateway --locked alembic upgrade head
 uv run --directory gateway python ../scripts/seed_demo.py
 docker compose config --quiet
-docker compose up --build
+docker compose up --build --detach --wait
+docker compose ps
+Invoke-RestMethod http://127.0.0.1:8000/readyz
 ```
 
 Run the seed command in a private terminal. It displays the tenant UUID and each
@@ -44,6 +59,12 @@ reads and the exact query `SELECT * FROM customers`. Other SQL is denied.
 Requests to `https://example.invalid/hook` enter the gateway's human approval
 queue. The sandbox simulates delivery.
 
+Compose waits for sandbox health before starting the gateway and checks
+`/healthz` before starting the console. If `/readyz` returns 503, check the
+PostgreSQL and Redis component statuses before trying an authenticated call.
+Use `docker compose config --quiet` for validation because the full configuration
+can display resolved credentials.
+
 Compose keeps the sandbox internal. To expose its docs on localhost port 8001,
 use `docker compose -f docker-compose.yml -f docker-compose.sandbox.yml up --build`.
 Run `docker compose down` before switching to the manual port layout below.
@@ -55,6 +76,16 @@ regenerate the [load report](evals/reports/load_report.md). The test sends 96
 requests through both ASGI apps and fails on unexpected decisions, missed
 redactions, ceiling violations or audit inconsistencies. It uses local storage
 fixtures and needs no cloud credentials.
+
+| Burst | Expected outcome for one tenant |
+| --- | --- |
+| 24 mixed calls | 8 reads, 8 masked profiles and 8 policy denials. The 16 successful calls spend $16. |
+| 24 profiles at $7 each | 12 succeed and 12 hit the $100 daily budget. |
+| 48 zero-cost reads | 32 succeed and 16 hit the 60-request limit. |
+
+The report includes p50, p95 and p99 latency, throughput and chain verification
+for all 96 events. SQLite and an in-memory counter simulate storage locally.
+Live PostgreSQL locking and Redis performance require separate testing.
 
 ## Run locally on Windows
 
@@ -98,7 +129,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 | --- | --- |
 | `APP_ENV` | Development environment name |
 | `DATABASE_URL` | Pooled PostgreSQL URL for the restricted `cordon_app` role with `NOBYPASSRLS` |
-| `DATABASE_ADMIN_URL` | Direct owner connection for Alembic migrations on the same database branch |
+| `DATABASE_ADMIN_URL` | Direct owner connection for migrations and [demo seeding](scripts/seed_demo.py) on the same database branch |
 | `REDIS_URL` | TLS Redis connection URI for Upstash |
 | `REDIS_KEY_PREFIX` | Separate developer namespaces, such as `deva:` and `devb:` |
 | `MASTER_ENCRYPTION_KEY`, `HMAC_SIGNING_SECRET` | Independent secrets generated from 32 random bytes each and encoded as URL-safe Base64 |
@@ -125,13 +156,9 @@ Restart the gateway after changing its configuration. The sandbox exposes three 
 
 The [Next.js console](web/) lets you check gateway health and manage your tenant's CEL policies. Use Node.js 24 and npm to match [web CI](.github/workflows/web-ci.yml).
 
-| Service | Local address | Purpose |
-| --- | --- | --- |
-| Admin console | [localhost:3000](http://localhost:3000) | Browser interface |
-| Gateway | [127.0.0.1:8001](http://127.0.0.1:8001/docs) | Health checks, tenant administration and tool calls |
-| MCP sandbox | [127.0.0.1:8000](http://127.0.0.1:8000/docs) | Synthetic tools called by the gateway |
-
-The console connects to the gateway at `http://127.0.0.1:8001` by default. Start it from the repository root in a third PowerShell window.
+Compose builds the console with `http://localhost:8000` as its gateway URL.
+For manual development, the default is `http://127.0.0.1:8001`. Start the
+development server from the repository root in a third PowerShell window.
 
 ```powershell
 Set-Location web
@@ -159,9 +186,14 @@ The **HITL Queue**, **Audit Log** and **Playground** tabs are placeholders. Use 
 
 A live invocation requires an active tenant, an active key registered using [the key digest helper](gateway/app/middleware/auth.py), and an enabled matching allow policy. Migrations create the schema. The [integration test](gateway/tests/test_proxy_integration.py) demonstrates provisioning with disposable data.
 
-For a provisioned reader, set `CORDON_API_KEY` and `CORDON_TENANT_ID` in the calling shell and use the actor identity registered to the key.
+For `acme-demo`, use the Agent key and tenant UUID printed by the
+[demo seed CLI](scripts/seed_demo.py). In PowerShell, set `CORDON_API_KEY` and
+`CORDON_TENANT_ID` in the current process. Select the gateway address for your
+setup and reuse it for the administration commands below.
 
 ```powershell
+$gatewayUrl = "http://127.0.0.1:8000"  # Compose
+# $gatewayUrl = "http://127.0.0.1:8001"  # Uncomment for manual development
 $headers = @{ Authorization = "Bearer $env:CORDON_API_KEY" }
 $body = @{
     tenant_id = $env:CORDON_TENANT_ID
@@ -173,7 +205,7 @@ $body = @{
     estimated_cost_usd = 0.25
 } | ConvertTo-Json -Depth 5
 
-Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8001/v1/mcp/invoke -Headers $headers -ContentType "application/json" -Body $body
+Invoke-RestMethod -Method Post -Uri "$gatewayUrl/v1/mcp/invoke" -Headers $headers -ContentType "application/json" -Body $body
 ```
 
 An allowed call returns a policy decision, an audit event ID, redaction counts, and a result. The sandbox profile looks like this after screening.
@@ -213,11 +245,11 @@ Use a key registered to an actor with the `admin` role. The gateway derives the 
 2. After approval, the original caller resends the same invocation with the ID in the `hitl_approval_id` body field or the `X-Approval-ID` header. If both are present, they must agree.
 3. The gateway checks the current policy and compares the original payload digest before consuming the approval once. A changed, expired, or reused approval cannot authorize execution. A high-risk request needs a fresh review in that case.
 
-To inspect the queue and verify the audit chain, set `CORDON_ADMIN_KEY` in your PowerShell session and run the following commands.
+To inspect the queue and verify the audit chain, set `CORDON_ADMIN_KEY` in the same PowerShell session that defines [`$gatewayUrl`](#invoke-a-tool).
 
 ```powershell
 $adminHeaders = @{ "X-API-Key" = $env:CORDON_ADMIN_KEY }
-$adminUrl = "http://127.0.0.1:8001/v1/admin"
+$adminUrl = "$gatewayUrl/v1/admin"
 Invoke-RestMethod -Uri "$adminUrl/hitl?status=pending" -Headers $adminHeaders
 Invoke-RestMethod -Method Post -Uri "$adminUrl/audit/verify" -Headers $adminHeaders
 ```
