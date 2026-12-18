@@ -7,10 +7,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
+from app.admin.providers import router as providers_router
 from app.admin.router import router as admin_router
 from app.core.config import CorsSettings
 from app.core.db import session_factory
 from app.core.redis import redis_client
+from app.llm.router import router as llm_router
 from app.middleware.context import request_context
 from app.proxy.router import router
 
@@ -18,6 +20,8 @@ app = FastAPI()
 app.middleware("http")(request_context)
 app.include_router(router)
 app.include_router(admin_router)
+app.include_router(providers_router)
+app.include_router(llm_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CorsSettings().cors_allowed_origins,

@@ -157,11 +157,43 @@ Expect masked profile fields, `pii_redaction` counts and an `audit_event_id`. Ch
 
 [Docker CI](.github/workflows/docker-ci.yml) builds the [gateway](gateway/Dockerfile), [sandbox](mcp-sandbox/Dockerfile) and [standalone web](web/Dockerfile) images on Ubuntu for matching pull requests and main pushes. It checks non-root users and startup with placeholders. Cloud readiness and deployment require separate [operator controls](docs/SECURITY.md#deployment-boundaries).
 
+## Provider vault and HTTP LLM proxy
+
+Apply the gateway migration before starting the updated app. Keep `MASTER_ENCRYPTION_KEY` stable and backed up securely. It must decode from URL-safe Base64 to 32 bytes. Each rotation generates a fresh AES-256-GCM data key. Both the data key and the provider credential are authenticated against the tenant and provider. Changing the master key without rewrapping existing data keys makes them unreadable.
+
+1. With a tenant **admin** gateway credential, send `POST /v1/admin/providers` with `provider` (`openai` or `anthropic`), a write-only `api_key` and an optional non-secret `key_label`. There is one credential per provider per tenant. Repeating POST rotates it and preserves disabled status. Only the matching HTTPS origin at `api.openai.com` or `api.anthropic.com` is accepted.
+2. Use `GET /v1/admin/providers` to find its ID and final four characters. Use `PATCH /v1/admin/providers/{id}` with `is_active` or a replacement `api_key`, or DELETE that path to remove the credential. Use a trusted TLS connection outside loopback. Keep provider credentials out of the console, logs and shell history.
+3. Review existing CEL rules before enabling credentials. Broad allows also apply to LLM calls. A narrow example is `action_type == "llm_invoke" && actor_role == "reader" && provider == "openai" && model == "gpt-4o-mini" && estimated_tokens <= 8192`. Rules can also inspect `stream`, `redaction_counts` and redacted `arguments`. MCP calls have `action_type == "mcp_invoke"`. Deny takes precedence and no match denies.
+4. Send the **agent gateway key** as `Authorization: Bearer <gateway-key>` or `X-API-Key` to the gateway. Use `POST /v1/chat/completions` for OpenAI or `POST /v1/messages` for Anthropic. The gateway supplies provider authentication and the Anthropic version. Real requests can incur provider charges.
+
+Both paths support JSON and incremental SSE with `stream: true`. This example shows the common text request shape.
+
+```json
+{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Summarize the meeting."}],"max_tokens":128,"stream":false}
+```
+
+Use an Anthropic model and an explicit `max_tokens` on the messages path. OpenAI also accepts `max_completion_tokens` instead of `max_tokens`. The server caps a single completion at `LLM_MAX_TOKENS` (default 4096). The proxy screens inbound text, text parts and tool arguments with Presidio. It relays provider output without outbound PII filtering. Media blocks are unsupported.
+
+### Budget and audit
+
+The gateway reserves against the shared tenant Redis rate and USD limits using serialized input bytes plus framing overhead and the output cap. These are internal estimates in USD per million tokens, independent of provider invoices.
+
+| Model | Input | Output |
+| --- | ---: | ---: |
+| `gpt-4o-mini` | 0.15 | 0.60 |
+| `gpt-4o` | 2.50 | 10 |
+| `claude-3-5-sonnet-20241022` | 3 | 15 |
+| Other models | 100 | 500 |
+
+Reported usage settles the reservation in microdollars. A rejected upstream request releases the USD hold. A completed response missing usage retains the estimate for missing counts. Interrupted streams use a bounded estimate when final usage is unavailable. Request counts are never refunded. The signed `llm_usage` field on tenant audit events records counts, estimated status, latency, cost and decision without prompts or provider secrets.
+
+Run `uv run --directory gateway --locked pytest -q tests/test_llm.py -m "not integration"` to exercise the proxy with synthetic credentials and mocked providers. The integration test uses a disposable PostgreSQL schema when configured.
+
 ## Current Scope & Next Milestones
 
-**Shipped in this repository** — MCP tool policy gateway for three HTTP tool routes, PII and secret redaction, human approval and replay, Redis reservations, hash-chained tenant audit events and a Next.js console for policies, reviews, verification and testing.
+**Shipped in this repository** — Encrypted tenant provider vault, OpenAI and Anthropic HTTP proxy, MCP tool policy gateway for three HTTP tool routes, PII and secret redaction, human approval and replay, Redis reservations, hash-chained tenant audit events and a Next.js console for policies, reviews, verification and testing.
 
-**Planned** — OpenAI and Anthropic HTTP LLM proxying, external audit head anchoring, managed cloud deployment, SSO and SIEM integration.
+**Planned** — External audit head anchoring, managed cloud deployment, SSO and SIEM integration.
 
 See the [runbook](docs/RUNBOOK.md#native-verification) for checks and benchmarks. Submit changes through a feature branch and the [PR template](.github/pull_request_template.md).
 

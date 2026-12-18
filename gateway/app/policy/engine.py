@@ -10,6 +10,12 @@ _ENV = cel.NewEnv(
         "actor_id": cel.Type.STRING,
         "actor_role": cel.Type.STRING,
         "tool_name": cel.Type.STRING,
+        "action_type": cel.Type.STRING,
+        "provider": cel.Type.STRING,
+        "model": cel.Type.STRING,
+        "stream": cel.Type.BOOL,
+        "estimated_tokens": cel.Type.INT,
+        "redaction_counts": cel.Type.Map(cel.Type.STRING, cel.Type.INT),
         "arguments": cel.Type.Map(cel.Type.STRING, cel.Type.DYN),
         "environment": cel.Type.STRING,
         "estimated_cost_usd": cel.Type.DOUBLE,
@@ -33,7 +39,15 @@ def evaluate_policies(
         (rule for rule in rules if rule.enabled),
         key=lambda rule: (rule.priority, rule.id),
     )
-    data = context.model_dump(mode="json")
+    data = {
+        "action_type": "mcp_invoke",
+        "provider": "",
+        "model": "",
+        "stream": False,
+        "estimated_tokens": 0,
+        "redaction_counts": {},
+    }
+    data.update(context.model_dump(mode="json"))
     match = None
     count = 0
     for count, rule in enumerate(ordered, 1):

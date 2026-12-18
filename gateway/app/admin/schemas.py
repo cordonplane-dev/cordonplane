@@ -65,6 +65,7 @@ class AuditEvent(BaseModel):
     prev_hash: str
     event_hash: str
     created_at: datetime
+    llm_usage: dict[str, Any] | None = None
 
 
 class Verification(BaseModel):
