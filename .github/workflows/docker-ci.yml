@@ -1,0 +1,54 @@
+name: Docker CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths: &build_inputs
+      - '.github/workflows/docker-ci.yml'
+      - '**/Dockerfile'
+      - '**/.dockerignore'
+      - 'docker-compose.yml'
+      - 'gateway/**'
+      - 'mcp-sandbox/**'
+      - 'web/**'
+      - 'evals/reports/latest_scorecard.md'
+  push:
+    branches: [main]
+    paths: *build_inputs
+
+permissions:
+  contents: read
+
+jobs:
+  docker-ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # Compose interpolates these even during builds. No live services are needed.
+    env:
+      APP_ENV: test
+      DATABASE_URL: postgresql+asyncpg://db.invalid/ci
+      REDIS_URL: rediss://cache.invalid:6379
+      REDIS_KEY_PREFIX: 'ci:'
+      MASTER_ENCRYPTION_KEY: ci-placeholder-only
+      HMAC_SIGNING_SECRET: ci-placeholder-only
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Validate Compose
+        run: docker compose config -q
+      - name: Build all three images
+        run: docker compose build gateway mcp-sandbox web
+      - name: Check startup and runtime users
+        run: |
+          docker compose up --no-build --wait --wait-timeout 120
+          for service in gateway mcp-sandbox web; do
+            uid=$(docker compose exec -T "$service" id -u)
+            test "$uid" -gt 0
+          done
+          curl -fsS http://127.0.0.1:8000/healthz
+          curl -fsS http://127.0.0.1:8001/openapi.json -o /dev/null
+          curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:3000/ -o /dev/null
+      - name: Stop test services
+        if: always()
+        run: docker compose down
