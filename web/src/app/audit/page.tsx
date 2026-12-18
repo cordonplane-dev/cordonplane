@@ -8,11 +8,71 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
-import { type Admin, type Verification, messageFor } from "../../lib/api";
+import {
+  type AuditEvent,
+  providerNames,
+  type Admin,
+  type Verification,
+  messageFor,
+} from "../../lib/api";
 import { useConsole } from "../console";
 import { AdminPrompt, Digest, useRows } from "../admin-data";
 
 const pageSize = 20;
+
+const vaultActions: Record<string, string> = {
+  provider_create: "Provider key added",
+  provider_rotate: "Provider key rotated",
+  provider_toggle: "Provider status changed",
+  provider_delete: "Provider key deleted",
+};
+
+function Activity({ event }: { event: AuditEvent }) {
+  const usage = event.llm_usage;
+  if (!usage)
+    return (
+      <>
+        {Object.hasOwn(vaultActions, event.tool_name)
+          ? vaultActions[event.tool_name]
+          : event.tool_name}
+      </>
+    );
+  const redactions = Object.entries(usage.redaction_counts ?? {});
+  return (
+    <div className="min-w-48">
+      <strong>
+        {usage.provider ? providerNames[usage.provider] : "LLM"} · {usage.model}
+      </strong>
+      <div className="text-xs muted mt-1">
+        {usage.stream ? "SSE" : "JSON"} · {usage.reason}{" "}
+        {usage.latency_ms != null && " · " + usage.latency_ms + " ms"}
+      </div>
+      <details className="mt-2 text-xs">
+        <summary className="cursor-pointer good">Usage and redactions</summary>
+        <p className="mt-2">
+          Tokens · {usage.input_tokens ?? "—"} in / {usage.output_tokens ?? "—"}{" "}
+          out
+        </p>
+        {usage.cost_usd != null && (
+          <p>
+            Cost · ${usage.cost_usd.toFixed(6)}{" "}
+            {usage.estimated && "(estimated)"}
+          </p>
+        )}
+        {redactions.length ? (
+          redactions.map(([name, count]) => (
+            <p key={name}>
+              {name} × {count}
+            </p>
+          ))
+        ) : (
+          <p>No redactions recorded</p>
+        )}
+        <p className="muted mt-1">Event ID · {event.id}</p>
+      </details>
+    </div>
+  );
+}
 
 function Audit({ admin }: { admin: Admin }) {
   const [page, setPage] = useState(0);
@@ -94,7 +154,7 @@ function Audit({ admin }: { admin: Admin }) {
                   <th>Seq</th>
                   <th>Timestamp</th>
                   <th>Actor</th>
-                  <th>Tool</th>
+                  <th>Activity</th>
                   <th>Decision</th>
                   <th>Event hash</th>
                   <th>Previous hash</th>
@@ -110,7 +170,9 @@ function Audit({ admin }: { admin: Admin }) {
                       </time>
                     </td>
                     <td>{event.actor_id}</td>
-                    <td>{event.tool_name}</td>
+                    <td>
+                      <Activity event={event} />
+                    </td>
                     <td>
                       <span className={"badge " + event.decision}>
                         {event.decision}

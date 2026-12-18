@@ -9,6 +9,7 @@ import {
   Database,
   FileClock,
   Layers,
+  KeyRound,
   LockKeyhole,
   RefreshCw,
   Server,
@@ -35,9 +36,20 @@ function TenantSummary() {
   useEffect(() => {
     if (!admin) return;
     let active = true;
-    Promise.all([admin.policies(), admin.pending(), admin.auditCount()])
-      .then(([policies, pending, events]) => {
-        if (active) setCounts([policies.length, pending.length, events]);
+    Promise.all([
+      admin.policies(),
+      admin.pending(),
+      admin.auditCount(),
+      admin.providers(),
+    ])
+      .then(([policies, pending, events, providers]) => {
+        if (active)
+          setCounts([
+            policies.length,
+            pending.length,
+            events,
+            providers.filter((p) => p.is_active).length,
+          ]);
       })
       .catch((err) => {
         if (active) setError(messageFor(err));
@@ -50,6 +62,7 @@ function TenantSummary() {
     { name: "Policies", icon: SlidersHorizontal },
     { name: "Pending approvals", icon: ClipboardCheck },
     { name: "Audit events", icon: FileClock },
+    { name: "Active providers", icon: KeyRound },
   ];
   return (
     <>
@@ -74,7 +87,7 @@ function TenantSummary() {
         )}
       </div>
       {error && <p role="alert">{error}</p>}
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         {items.map(({ name, icon: Icon }, index) => (
           <article className="panel summary" key={name}>
             <div className="tile">
@@ -90,8 +103,13 @@ function TenantSummary() {
                     : "—"}
               </strong>
             </div>
-            {index === 0 && (
-              <Link aria-label="Manage policies" href="/policies">
+            {(index === 0 || index === 3) && (
+              <Link
+                aria-label={
+                  index === 0 ? "Manage policies" : "Manage providers"
+                }
+                href={index === 0 ? "/policies" : "/providers"}
+              >
                 <ArrowUpRight size={19} />
               </Link>
             )}
