@@ -50,7 +50,14 @@ export function Modal({
     return () => dialog.close();
   }, []);
   return (
-    <dialog ref={ref} onCancel={close} aria-labelledby="dialog-title">
+    <dialog
+      ref={ref}
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
+      aria-labelledby="dialog-title"
+    >
       <div className="flex items-center justify-between mb-5">
         <h2 id="dialog-title">{title}</h2>
         <button aria-label="Close" className="icon" onClick={close}>
@@ -215,6 +222,12 @@ export function Console({ children }: { children: React.ReactNode }) {
             >
               <SlidersHorizontal />
               Policies
+            </Link>
+            <Link
+              href="/providers"
+              aria-current={path === "/providers" ? "page" : undefined}
+            >
+              <KeyRound /> Providers
             </Link>
             <Link
               href="/hitl"

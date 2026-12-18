@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { useState } from "react";
+import ModelPlayground from "./model-playground";
 import {
   ArrowUpRight,
   Braces,
@@ -117,15 +119,57 @@ function ResponsePanel() {
 }
 
 export default function Playground() {
-  const { draft, edit, run, busy, error, clear } = useAgent();
+  const [llm, setLlm] = useState(false);
+  const { busy } = useAgent();
   return (
     <>
       <div className="heading">
         <h1>Attack playground</h1>
-        <button onClick={clear} disabled={busy}>
-          Clear session
+        {!llm && <ClearAgent />}
+      </div>
+      <div
+        role="group"
+        aria-label="Proxy mode"
+        className="grid gap-3 mb-5 md:grid-cols-2"
+      >
+        <button
+          aria-pressed={!llm}
+          onClick={() => setLlm(false)}
+          className="flex-col"
+        >
+          <span>MCP Tool Proxy</span>
+          <code className="text-xs">/v1/mcp/invoke</code>
+        </button>
+        <button
+          disabled={busy}
+          aria-pressed={llm}
+          onClick={() => setLlm(true)}
+          className="flex-col"
+        >
+          <span>LLM HTTP Proxy</span>
+          <code className="text-xs">
+            /v1/chat/completions &amp; /v1/messages
+          </code>
         </button>
       </div>
+      {llm ? <ModelPlayground /> : <ToolPlayground />}
+    </>
+  );
+}
+
+function ClearAgent() {
+  const { clear, busy } = useAgent();
+  return (
+    <button onClick={clear} disabled={busy}>
+      Clear session
+    </button>
+  );
+}
+
+function ToolPlayground() {
+  const { draft, edit, run, busy, error } = useAgent();
+  return (
+    <>
       <fieldset
         disabled={busy}
         className="panel grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-[2fr_2fr_1fr_1fr]"

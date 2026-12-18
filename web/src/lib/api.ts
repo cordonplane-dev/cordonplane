@@ -16,11 +16,10 @@ export type Readiness = {
 };
 
 export class GatewayError extends Error {
-  constructor(
-    public status: number,
-    message: string,
-  ) {
+  readonly status: number;
+  constructor(status: number, message: string) {
     super(message);
+    this.status = status;
   }
 }
 
@@ -54,6 +53,16 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     return data;
   }
   if (!response.ok) {
+    if (path.startsWith("/v1/admin/providers")) {
+      const status = response.status;
+      const hint =
+        status === 400 || status === 422
+          ? "Check the key and label. The upstream URL must exactly match the provider’s allowed HTTPS origin."
+          : status === 404
+            ? "Credential not found. Refresh the list."
+            : (failureMessages[status] ?? "Provider request failed.");
+      throw new GatewayError(status, hint + " (HTTP " + status + ")");
+    }
     const detail = data?.detail;
     const message = Array.isArray(detail)
       ? detail.map((item) => item.msg).join(" · ")
@@ -91,7 +100,226 @@ export type Approval = {
   review_note?: string | null;
 };
 
+export type Provider = "openai" | "anthropic";
+export const providerNames = { openai: "OpenAI", anthropic: "Anthropic" };
+export type ProviderView = {
+  id: string;
+  provider: Provider;
+  key_label: string;
+  key_last4: string;
+  upstream_base_url: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+};
+export type ProviderInput = {
+  provider: Provider;
+  key_label?: string;
+  api_key: string;
+  upstream_base_url?: string;
+};
+export type ProviderPatch =
+  | { api_key: string; is_active?: boolean }
+  | { is_active: boolean; api_key?: string };
+
+export type LlmUsage = {
+  provider?: Provider;
+  model?: string;
+  stream?: boolean;
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+  cost_usd?: number;
+  redaction_counts?: Record<string, number>;
+  latency_ms?: number;
+  estimated?: boolean;
+  reason?: string;
+  decision?: string;
+};
+
+export const modelPaths = {
+  openai: "/v1/chat/completions",
+  anthropic: "/v1/messages",
+} as const;
+
+export type CompletionRequest = {
+  model: string;
+  messages: { role: "user" | "assistant"; content: string }[];
+  stream: boolean;
+  max_tokens: number;
+};
+
+type Usage = {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  total_tokens?: number;
+  cache_creation_input_tokens?: number;
+  cache_read_input_tokens?: number;
+};
+
+export type CompletionMetadata = {
+  usage?: Usage;
+  pii_redaction?: Record<string, number>;
+  redaction_counts?: Record<string, number>;
+  audit_event_id?: string;
+};
+
+type ProviderEvent = CompletionMetadata & {
+  type?: string;
+  choices?: { delta?: { content?: string } }[];
+  message?: { usage?: Usage };
+  delta?: { text?: string };
+  content_block?: { text?: string };
+  error?: unknown;
+};
+
+export type ModelUpdate = CompletionMetadata & {
+  status: number;
+  text: string;
+  json?: Record<string, unknown>;
+};
+
+const failureMessages: Record<number, string> = {
+  400: "Check the request fields.",
+  401: "The gateway key is invalid or inactive.",
+  403: "Access denied by the gateway.",
+  404: "Configure and enable this provider in Providers.",
+  422: "Check the model, token limit and message format.",
+  429: "Tenant rate or cost limit reached.",
+  502: "The provider could not complete this request.",
+  503: "A gateway dependency is unavailable.",
+  504: "The provider timed out.",
+};
+
+function modelFailure(status: number, detail: unknown) {
+  const reason =
+    typeof detail === "string" &&
+    /^(matched_deny|default_deny_no_matching_policy|cel_[a-z_]+|rate_limit_exceeded|budget_exceeded|budget_unavailable)$/.test(
+      detail,
+    )
+      ? " " + detail
+      : "";
+  return new GatewayError(
+    status,
+    (failureMessages[status] ?? "Request failed.") + reason,
+  );
+}
+
+function metadata(
+  event: ProviderEvent,
+  previous: CompletionMetadata,
+): CompletionMetadata {
+  const usage = event.usage ?? event.message?.usage;
+  return {
+    usage: usage ? { ...previous.usage, ...usage } : previous.usage,
+    redaction_counts:
+      event.redaction_counts ??
+      event.pii_redaction ??
+      previous.redaction_counts,
+    audit_event_id: event.audit_event_id ?? previous.audit_event_id,
+  };
+}
+
+// An SSE frame can span network reads, CRLF boundaries and UTF-8 code points.
+async function* frames(body: ReadableStream<Uint8Array>) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let pending = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      pending += decoder.decode(value, { stream: true });
+      let boundary;
+      while ((boundary = /\r?\n\r?\n/.exec(pending))) {
+        const lines = pending.slice(0, boundary.index).split(/\r?\n/);
+        pending = pending.slice(boundary.index + boundary[0].length);
+        const data = lines
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).trimStart())
+          .join("\n");
+        if (lines.some((line) => /^event:\s*error\s*$/.test(line)))
+          throw new GatewayError(200, "The upstream stream was interrupted.");
+        if (data) yield data;
+      }
+      if (pending.length > 1048576)
+        throw new GatewayError(200, "Oversized stream event.");
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+export async function invokeModel(
+  provider: Provider,
+  agentKey: string,
+  body: CompletionRequest,
+  signal: AbortSignal,
+  update: (data: ModelUpdate) => void,
+) {
+  const response = await gatewayFetch(modelPaths[provider], {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + agentKey,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+    signal,
+  });
+  const { status } = response;
+  let current: ModelUpdate = { status, text: "" };
+  update(current);
+  if (!response.ok) {
+    const error = await response.json().catch(() => null);
+    throw modelFailure(status, error?.detail);
+  }
+  if (!body.stream) {
+    const json = await response.json().catch(() => null);
+    if (!json || typeof json !== "object" || Array.isArray(json))
+      throw new GatewayError(status, "Invalid provider response.");
+    update({ ...current, json, ...metadata(json, {}) });
+    return;
+  }
+  if (
+    !response.body ||
+    !response.headers
+      .get("content-type")
+      ?.toLowerCase()
+      .startsWith("text/event-stream")
+  )
+    throw new GatewayError(status, "Expected an event stream.");
+  for await (const frame of frames(response.body)) {
+    if (provider === "openai" && frame.trim() === "[DONE]") return;
+    let event: ProviderEvent;
+    try {
+      event = JSON.parse(frame);
+    } catch {
+      throw new GatewayError(status, "Invalid JSON in provider stream.");
+    }
+    if (!event || event.error || event.type === "error")
+      throw new GatewayError(status, "The provider stream failed.");
+    const delta =
+      provider === "openai"
+        ? event.choices?.[0]?.delta?.content
+        : (event.delta?.text ?? event.content_block?.text);
+    current = {
+      ...current,
+      ...metadata(event, current),
+      text: current.text + (typeof delta === "string" ? delta : ""),
+    };
+    update(current);
+    if (provider === "anthropic" && event.type === "message_stop") return;
+  }
+  throw new GatewayError(
+    status,
+    "The connection closed before the completion finished.",
+  );
+}
+
 export type AuditEvent = {
+  llm_usage?: LlmUsage | null;
   id: string;
   seq: number;
   created_at: string;
@@ -161,6 +389,17 @@ export function adminClient(key: string) {
     });
   }
   return {
+    providers: () => send<ProviderView[]>("providers"),
+    saveProvider: (input: ProviderInput) =>
+      send<ProviderView>("providers", "POST", input),
+    updateProvider: (id: string, change: ProviderPatch) =>
+      send<ProviderView>(
+        "providers/" + encodeURIComponent(id),
+        "PATCH",
+        change,
+      ),
+    deleteProvider: (id: string) =>
+      send<void>("providers/" + encodeURIComponent(id), "DELETE"),
     policies: () => send<Policy[]>("policies"),
     create: (policy: PolicyInput) => send<Policy>("policies", "POST", policy),
     toggle: (id: string, enabled: boolean) =>
