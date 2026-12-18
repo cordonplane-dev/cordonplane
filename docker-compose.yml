@@ -1,0 +1,33 @@
+services:
+  mcp-sandbox:
+    build: ./mcp-sandbox
+    expose: ["8000"]
+
+  gateway:
+    build: ./gateway
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      mcp-sandbox:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      # Runtime settings require this field. Keep owner access on the host.
+      DATABASE_ADMIN_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      REDIS_URL: ${REDIS_URL:?Set REDIS_URL}
+      REDIS_KEY_PREFIX: ${REDIS_KEY_PREFIX:?Set REDIS_KEY_PREFIX}
+      MASTER_ENCRYPTION_KEY: ${MASTER_ENCRYPTION_KEY:?Set MASTER_ENCRYPTION_KEY}
+      HMAC_SIGNING_SECRET: ${HMAC_SIGNING_SECRET:?Set HMAC_SIGNING_SECRET}
+      PII_SPACY_MODEL: ${PII_SPACY_MODEL:-en_core_web_sm}
+      MCP_UPSTREAM: http://mcp-sandbox:8000
+      MCP_ALLOWLIST: '["http://mcp-sandbox:8000"]'
+      CORS_ALLOWED_ORIGINS: '["http://localhost:3000","http://127.0.0.1:3000"]'
+
+  web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on:
+      gateway:
+        condition: service_healthy

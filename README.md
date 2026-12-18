@@ -17,6 +17,45 @@ For example, a support agent can look up a customer profile while receiving plac
 
 The audit table rejects updates and deletes. The [chain verifier](gateway/app/audit/hash_chain.py) can also detect a missing tail when given a trusted head hash stored separately.
 
+## Run the container demo
+
+From the repository root, configure the private `.env` using `.env.example`. Set
+`APP_ENV=development` and check that both Neon URLs point to the intended
+development branch. Use a dedicated Upstash key prefix. The following commands
+apply migrations and seed that database, then start three non-root containers.
+The owner connection stays on the host.
+
+```powershell
+uv run --directory gateway --locked alembic upgrade head
+uv run --directory gateway python ../scripts/seed_demo.py
+docker compose config --quiet
+docker compose up --build
+```
+
+Run the seed command in a private terminal. It displays the tenant UUID and each
+new key once after commit. Only HMAC digests and digest prefixes go into the key
+table. Repeating the command preserves existing policies by name and leaves
+existing keys, including revoked keys, alone.
+
+Open the [console](http://localhost:3000) with the Admin key and check
+[gateway readiness](http://localhost:8000/readyz). Use the Agent key with
+the printed tenant UUID, actor `demo` and role `reader`. The demo allows profile
+reads and the exact query `SELECT * FROM customers`. Other SQL is denied.
+Requests to `https://example.invalid/hook` enter the gateway's human approval
+queue. The sandbox simulates delivery.
+
+Compose keeps the sandbox internal. To expose its docs on localhost port 8001,
+use `docker compose -f docker-compose.yml -f docker-compose.sandbox.yml up --build`.
+Run `docker compose down` before switching to the manual port layout below.
+
+### Check concurrency offline
+
+Run `uv run --directory gateway --locked python ../evals/load_test.py` to
+regenerate the [load report](evals/reports/load_report.md). The test sends 96
+requests through both ASGI apps and fails on unexpected decisions, missed
+redactions, ceiling violations or audit inconsistencies. It uses local storage
+fixtures and needs no cloud credentials.
+
 ## Run locally on Windows
 
 Use PowerShell, Git, [uv](https://docs.astral.sh/uv/), and Python 3.12. The locked dependencies include the English spaCy model.
