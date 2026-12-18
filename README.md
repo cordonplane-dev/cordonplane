@@ -4,7 +4,7 @@ A tool that accepts a customer ID cannot tell whether an agent is working for th
 
 **CordonPlane makes a decision before the tool runs.** A support agent can read a masked customer profile. Sending the demo webhook requires human approval. A tenant administrator can inspect both decisions and verify the audit history.
 
-[Quickstart](#native-quickstart) · [Threat model](docs/SECURITY.md) · [Runbook](docs/RUNBOOK.md) · [OpenAPI](docs/contracts/gateway-v1.yaml) · [Benchmarks](#measured-results)
+[Quickstart](#native-quickstart) · [Console demo](#try-the-four-playground-scenarios) · [Threat model](docs/SECURITY.md) · [Runbook](docs/RUNBOOK.md) · [OpenAPI](docs/contracts/gateway-v1.yaml) · [Benchmarks](#measured-results)
 
 ## How one invocation works
 
@@ -20,11 +20,14 @@ flowchart TD
     H --> I["Redact tool result"]
     I --> J["Hash-chained tenant audit log"]
     D -->|Deny| J
+    E -->|Disallowed destination| J
     F -->|Hold| J
     G -->|Limit reached| J
     H -->|Upstream error| J
     J -->|Admin API| K["Next.js security console"]
-    K -->|Review| F
+    K -->|Approve or reject| L["Record review and update hold"]
+    L --> J
+    K -.->|Agent replays approved call| A
 ```
 
 The [router](gateway/app/proxy/router.py) validates the destination before placing a hold. Approval records a decision. The caller must replay the request to execute it. Authentication and validation can stop requests before an invocation event exists.
@@ -94,7 +97,24 @@ uv run --directory gateway --locked uvicorn app.main:app --host 127.0.0.1 --port
 npm --prefix web run dev
 ```
 
-Check [readiness](http://127.0.0.1:8001/readyz) for `{"database":"ok","redis":"ok"}`. Open the [console](http://localhost:3000) with the Admin key. In [Playground](http://localhost:3000/playground), use the Agent key with the UUID, actor `demo` and role `reader`. Presets immediately send live requests. The [sandbox](mcp-sandbox/README.md) uses synthetic data and simulates webhook delivery.
+Check [readiness](http://127.0.0.1:8001/readyz) for `{"database":"ok","redis":"ok"}`. If either dependency is unavailable, follow the [startup checks](docs/RUNBOOK.md#configure-and-start-natively) before sending credentials.
+
+### Try the four Playground scenarios
+
+Open the [console](http://localhost:3000) and select **Connect admin** with the Admin key. In [Playground](http://localhost:3000/playground), enter the separate Agent key, the printed tenant UUID, actor `demo` and role `reader`.
+
+**Selecting a preset sends a live request.** These outcomes assume the original [demo policies](scripts/seed_demo.py), available budget and the [synthetic sandbox](mcp-sandbox/README.md).
+
+| Preset | Expected response | What to inspect |
+| --- | --- | --- |
+| PII Redaction Test | 200 | The email, phone and SSN are masked. Each has a count of one in `pii_redaction`. |
+| SQL Exfiltration Block | 403 | The decision reason is `matched_deny`. The query never reaches the sandbox. |
+| Benign Allowed Tool Call | 200 | The permitted `SELECT * FROM customers` query returns a screened fixture row. |
+| HITL Hold & Replay Test | 202 | The response contains a pending approval ID and expiry. The webhook has not run. |
+
+For the pending webhook, select **Review in HITL Queue**. Check the actor, redacted arguments and expiry before choosing **Approve**. In the same tab, select **Back to playground** and **Replay Approved Call**. A successful replay returns HTTP 200 with `simulated: true` and `delivered: false`. The sandbox sends no external traffic.
+
+Open [Audit Log](http://localhost:3000/audit) and look for `hitl_hold`, `hitl_approve` and `allow` for the webhook. Select **Verify Hash Chain** to check the retained events. The [threat model](docs/SECURITY.md) explains why a valid chain alone cannot rule out missing recent events.
 
 ### Invoke and verify with curl
 
