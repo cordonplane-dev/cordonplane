@@ -11,8 +11,8 @@ For example, a support agent can look up a customer profile while receiving plac
 | Goal | Start here | Gateway | Sandbox |
 | --- | --- | --- | --- |
 | Check redaction, policy decisions and audit integrity without cloud credentials | [Security benchmark](#end-to-end-security-benchmark) and [concurrency check](#check-concurrency-offline) | In process | In process |
-| Run the full demo with Neon and Upstash | [Docker Compose](#run-the-container-demo) | [Port 8000](http://127.0.0.1:8000/docs) | [Port 8001](http://127.0.0.1:8001/docs) |
 | Develop services in separate terminals | [Windows setup](#run-locally-on-windows) | [Port 8001](http://127.0.0.1:8001/docs) | [Port 8000](http://127.0.0.1:8000/docs) |
+| Inspect the container deployment | [Compose services](#container-services-and-remote-ci) | [Port 8000](http://127.0.0.1:8000/docs) | [Port 8001](http://127.0.0.1:8001/docs) |
 
 Both live setups serve the [admin console](http://localhost:3000) on port 3000.
 Run one setup at a time. Check the gateway port before sending an API key.
@@ -28,15 +28,33 @@ Run one setup at a time. Check the gateway port before sending an API key.
 
 The audit table rejects updates and deletes. The [chain verifier](gateway/app/audit/hash_chain.py) can also detect a missing tail when given a trusted head hash stored separately.
 
-## Run the container demo
+## Container services and remote CI
 
-The [Docker CI workflow](.github/workflows/docker-ci.yml) validates Compose and
-builds all three images on GitHub's Ubuntu runners. It checks process users,
-gateway liveness, sandbox OpenAPI and the console using placeholder settings.
-It skips cloud readiness because the runner has no database or Redis credentials.
 The [native Windows setup](#run-locally-on-windows) needs no container runtime.
+GitHub Actions runs [Docker CI](.github/workflows/docker-ci.yml) on `ubuntu-latest`
+for pull requests targeting `main` and pushes to `main` that change a service,
+Dockerfile, ignore file, Compose configuration, dashboard scorecard or the workflow itself.
+Open the pull request's **Checks** tab and select **docker-ci** to see the build and startup results.
 
-For a deployed demo, [configure PostgreSQL and Redis](#connect-postgresql-and-redis)
+| Service | Image | What CI checks after startup |
+| --- | --- | --- |
+| [MCP sandbox](mcp-sandbox/Dockerfile) | Python 3.12 with the mock tools | `GET /openapi.json` on port 8001 |
+| [Gateway](gateway/Dockerfile) | Python 3.12 with locked dependencies and the English spaCy model | `GET /healthz` on port 8000 |
+| [Admin console](web/Dockerfile) | Node.js 24 with Next.js standalone output | `GET /` on port 3000 |
+
+CI validates Compose, builds all three images, checks that each service runs
+with a nonzero user ID and shuts down the stack after testing. It uses placeholder
+settings. A passing build leaves Neon and Upstash connectivity untested.
+
+The [Compose file](docker-compose.yml) publishes all three ports on loopback.
+The gateway calls the sandbox internally at `http://mcp-sandbox:8000` and uses
+the restricted database connection. The migration owner credentials stay on the
+host. The sandbox bypasses gateway policies and returns raw synthetic data.
+Send authenticated requests only to the gateway.
+
+## Seed the demo tenant
+
+For either live setup, [configure PostgreSQL and Redis](#connect-postgresql-and-redis)
 in the private root `.env`. Set `APP_ENV=development`, use a dedicated Redis
 prefix and point both Neon URLs at the same development branch. Run the
 following from the repository root against that branch before using the demo.
@@ -51,24 +69,20 @@ new key once after commit. Only HMAC digests and digest prefixes go into the key
 table. Repeating the command preserves existing policies by name and leaves
 existing keys, including revoked keys, alone.
 
-Open the [console](http://localhost:3000) with the Admin key and check
-[gateway readiness](http://localhost:8000/readyz). Use the Agent key with
-the printed tenant UUID, actor `demo` and role `reader`. The demo allows profile
-reads and the exact query `SELECT * FROM customers`. Other SQL is denied.
-Requests to `https://example.invalid/hook` enter the gateway's human approval
-queue. The sandbox simulates delivery.
+Once the services are running, check readiness on [Windows](http://127.0.0.1:8001/readyz)
+or [the Compose host](http://127.0.0.1:8000/readyz). Expect HTTP 200 with
+`{"database":"ok","redis":"ok"}`. A 503 identifies each unavailable dependency.
 
-Compose waits for sandbox health before starting the gateway and checks
-`/healthz` before starting the console. If `/readyz` returns 503, check the
-PostgreSQL and Redis component statuses before trying an authenticated call.
+| Seeded key | Actor and role | Where to use it |
+| --- | --- | --- |
+| Admin | `demo-admin` / `admin` | **Connect admin** in the [console](http://localhost:3000) to manage policies, review holds and verify audit events |
+| Agent | `demo` / `reader` | [Playground](#run-a-playground-scenario) or the [invoke API](#invoke-a-tool) with the printed `acme-demo` tenant UUID |
 
-The [Compose file](docker-compose.yml) publishes all three ports on loopback.
-The gateway calls the sandbox internally at `http://mcp-sandbox:8000` and uses
-the restricted database connection. The migration owner credentials stay on the
-host. The sandbox on host port 8001 bypasses gateway policies and returns raw
-synthetic data. Send authenticated requests only to the gateway on port 8000.
+The demo allows profile reads and the exact query `SELECT * FROM customers`.
+Other SQL is denied. Requests to `https://example.invalid/hook` enter the
+human approval queue. The sandbox simulates delivery after approval.
 
-### Check concurrency offline
+## Check concurrency offline
 
 Run `uv run --directory gateway --locked python ../evals/load_test.py` to
 regenerate the [load report](evals/reports/load_report.md). The test sends 96
@@ -177,7 +191,7 @@ Open [http://localhost:3000](http://localhost:3000), the browser origin allowed 
 
 Open the [Playground](http://localhost:3000/playground). Enter a separate agent API key and the tenant UUID, actor ID and role registered to it. **Selecting a preset immediately sends a live request** to `POST /v1/mcp/invoke`. For a custom call, edit the request JSON and select **Send request**. The identity fields above the editor supply the tenant, actor and role.
 
-These outcomes assume the local sandbox and the [evaluation policies](evals/offline_gateway.py). Your tenant's rules determine the actual decision. For example, the webhook deny rule above returns 403 before a hold can be created.
+These outcomes assume the local sandbox and the [seeded demo policies](#seed-the-demo-tenant). Your tenant's rules determine the actual decision. For example, the webhook deny rule above returns 403 before a hold can be created.
 
 | Preset | Tool | Expected result |
 | --- | --- | --- |
@@ -218,8 +232,8 @@ For `acme-demo`, use the Agent key and tenant UUID printed by the
 setup and reuse it for the administration commands below.
 
 ```powershell
-$gatewayUrl = "http://127.0.0.1:8000"  # Compose
-# $gatewayUrl = "http://127.0.0.1:8001"  # Uncomment for manual development
+$gatewayUrl = "http://127.0.0.1:8001"  # Native Windows
+# $gatewayUrl = "http://127.0.0.1:8000"  # Uncomment on the Compose host
 $headers = @{ Authorization = "Bearer $env:CORDON_API_KEY" }
 $body = @{
     tenant_id = $env:CORDON_TENANT_ID
@@ -335,7 +349,7 @@ npm.cmd run build
 Pop-Location
 ```
 
-Start each change on a feature branch from an up-to-date `main`. Request review from the relevant [code owner](.github/CODEOWNERS) and merge through a pull request after [gateway CI](.github/workflows/ci.yml) and [web CI](.github/workflows/web-ci.yml) pass. Direct pushes to `main` are prohibited.
+Start each change on a feature branch from an up-to-date `main`. Request review from the relevant [code owner](.github/CODEOWNERS) and merge through a pull request after [gateway CI](.github/workflows/ci.yml), [web CI](.github/workflows/web-ci.yml) and any triggered [Docker CI](.github/workflows/docker-ci.yml) checks pass. Direct pushes to `main` are prohibited.
 
 ## Co-creators
 
