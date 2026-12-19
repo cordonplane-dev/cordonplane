@@ -76,6 +76,10 @@ async def test_reject_and_verify():
         verify = "/v1/admin/audit/verify"
         status = (await api.post(verify, headers=ADMIN)).json()
         assert status == {
+            "verified": True,
+            "anchor_status": "not_anchored",
+            "tail_truncation_detected": False,
+            "anchor_mismatch": False,
             "status": "valid",
             "event_count": 2,
             "chain_head_hash": events[0]["event_hash"],

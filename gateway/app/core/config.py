@@ -4,7 +4,7 @@ import re
 import shlex
 from functools import lru_cache
 from pathlib import Path
-from typing import Self
+from typing import Literal, Self
 from urllib.parse import parse_qs, urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -111,9 +111,44 @@ class Settings(CorsSettings):
     mcp_upstream: str = "http://127.0.0.1:8000"
     mcp_allowlist: tuple[str, ...] = ("http://127.0.0.1:8000",)
     allow_private_upstreams: bool = False
+    audit_anchor_backend: Literal["none", "local_file", "s3_compatible"] = "none"
+    audit_anchor_local_dir: Path = ENV_FILE.parent / ".audit-anchors"
+    audit_anchor_s3_endpoint: str = ""
+    audit_anchor_s3_bucket: str = ""
+    audit_anchor_s3_region: str = "auto"
+    audit_anchor_s3_access_key_id: SecretStr = SecretStr("")
+    audit_anchor_s3_secret_access_key: SecretStr = SecretStr("")
+    audit_anchor_s3_lock_mode: Literal["none", "GOVERNANCE", "COMPLIANCE"] = "none"
+    audit_anchor_s3_retention_days: int = Field(default=0, ge=0, le=36500)
     llm_max_tokens: int = Field(default=4096, ge=1, le=65536)
     requests_per_minute: int = Field(default=60, ge=1, le=1_000_000_000)
     daily_budget_usd: float = Field(default=100, ge=0, le=1_000_000_000)
+
+    @model_validator(mode="after")
+    def anchor_settings(self) -> Self:
+        if self.audit_anchor_backend == "s3_compatible":
+            check_origin(self.audit_anchor_s3_endpoint, private=False)
+            if not re.fullmatch(
+                r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", self.audit_anchor_s3_bucket
+            ):
+                raise ValueError("Invalid anchor bucket")
+            if not re.fullmatch(r"[a-z0-9-]+", self.audit_anchor_s3_region):
+                raise ValueError("Invalid anchor region")
+            if (
+                not self.audit_anchor_s3_access_key_id
+                or not self.audit_anchor_s3_secret_access_key
+            ):
+                raise ValueError("Missing anchor credentials")
+            if (self.audit_anchor_s3_lock_mode != "none") != bool(
+                self.audit_anchor_s3_retention_days
+            ):
+                raise ValueError("Set both Object Lock mode and retention days")
+        if (
+            self.audit_anchor_backend != "none"
+            and not self.hmac_signing_secret.get_secret_value().strip()
+        ):
+            raise ValueError("Signing key required for anchoring")
+        return self
 
     @model_validator(mode="after")
     def production_guards(self) -> Self:

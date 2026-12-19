@@ -196,7 +196,9 @@ For protected routes, send exactly one gateway credential using `Authorization: 
 | Admin | `POST /v1/admin/hitl/{approval_id}/approve` | Authorize one matching replay |
 | Admin | `POST /v1/admin/hitl/{approval_id}/reject` | Reject a pending call |
 | Admin | `GET /v1/admin/audit` | Newest events first, paginated with `limit` and `offset` |
-| Admin | `POST /v1/admin/audit/verify` | Chain status, event count and head hash |
+| Admin | `POST /v1/admin/audit/anchor` | Publish a signed external checkpoint |
+| Admin | `GET /v1/admin/audit/anchors` | Paginated publication receipts |
+| Admin | `POST /v1/admin/audit/verify` | Chain and anchor status, event count and head hash |
 | Admin | `GET /v1/admin/providers` | Credential metadata and final four key characters |
 | Admin | `POST /v1/admin/providers` | Create or rotate a provider credential |
 | Admin | `PATCH /v1/admin/providers/{id}` | Enable, disable or rotate a credential |
@@ -341,7 +343,7 @@ uv run --directory gateway --locked python ../evals/load_test.py
 
 Start from the latest `main` in [cordonplane-dev/cordonplane](https://github.com/cordonplane-dev/cordonplane). Create a feature branch, run the relevant checks and submit a [pull request](.github/pull_request_template.md) for review. Follow [CODEOWNERS](.github/CODEOWNERS) and the required checks before merging. Do not push directly to `main`.
 
-[Gateway CI](.github/workflows/ci.yml), [web CI](.github/workflows/web-ci.yml) and [Docker CI](.github/workflows/docker-ci.yml) cover the application checks and container builds. External audit head anchoring, managed cloud deployment, single sign-on and SIEM integration remain planned work.
+[Gateway CI](.github/workflows/ci.yml), [web CI](.github/workflows/web-ci.yml) and [Docker CI](.github/workflows/docker-ci.yml) cover the application checks and container builds. [External audit head anchoring](docs/RUNBOOK.md#publish-audit-checkpoints) is opt-in. Managed cloud deployment, single sign-on and SIEM integration remain planned work.
 
 ## Co-creators
 

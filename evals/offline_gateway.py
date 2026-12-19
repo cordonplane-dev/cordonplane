@@ -32,6 +32,9 @@ INVOKE = "/v1/mcp/invoke"
 
 SCHEMA = """
 CREATE TABLE tenants(id UUIDTEXT PRIMARY KEY,status TEXT);
+CREATE TABLE audit_chain_anchors(id UUIDTEXT PRIMARY KEY,tenant_id UUIDTEXT,anchored_seq INTEGER,
+    chain_head_hash TEXT,checkpoint_signature TEXT,storage_backend TEXT,external_ref TEXT,
+    status TEXT,created_at DATETIMEVAL,UNIQUE(tenant_id,anchored_seq,storage_backend));
 CREATE TABLE tenant_api_keys(tenant_id UUIDTEXT,key_hash TEXT,actor_id TEXT,actor_role TEXT,active BOOLVAL);
 CREATE TABLE policies(id UUIDTEXT PRIMARY KEY,tenant_id UUIDTEXT,name TEXT,cel_expression TEXT,
     effect TEXT,priority INTEGER,enabled BOOLVAL);
@@ -121,9 +124,11 @@ class LocalBudget:
 
 
 @asynccontextmanager
-async def offline_gateway():
+async def offline_gateway(*, anchor_dir: Path | None = None):
     settings = Settings(
         _env_file=None,
+        audit_anchor_backend="local_file" if anchor_dir else "none",
+        audit_anchor_local_dir=anchor_dir or ROOT / ".audit-anchors",
         app_env="test",
         database_url="offline",
         database_admin_url="offline",

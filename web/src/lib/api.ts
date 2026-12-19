@@ -336,7 +336,23 @@ export type AuditEvent = {
   prev_hash: string;
 };
 
+export type AnchorRecord = {
+  id: string;
+  tenant_id: string;
+  anchored_seq: number;
+  chain_head_hash: string;
+  checkpoint_signature: string;
+  storage_backend: "local_file" | "s3_compatible";
+  external_ref: string;
+  status: "published";
+  created_at: string;
+};
+
 export type Verification = {
+  verified: boolean;
+  tail_truncation_detected: boolean;
+  anchor_mismatch: boolean;
+  anchor_status: "verified" | "not_anchored" | "tail_truncated" | "mismatch" | "sink_unavailable";
   status: "valid" | "tampered";
   event_count: number;
   chain_head_hash: string;
@@ -381,6 +397,10 @@ export function adminClient(key: string) {
   function send<T>(path: string, method = "GET", body?: unknown) {
     return request<T>("/v1/admin/" + path, {
       method,
+      // Checkpoint verification can require multiple bounded object-store reads.
+      signal: path === "audit/anchor" || path === "audit/verify"
+        ? AbortSignal.timeout(60000)
+        : undefined,
       headers: {
         Authorization: "Bearer " + key,
         ...(body !== undefined && { "Content-Type": "application/json" }),
@@ -416,6 +436,9 @@ export function adminClient(key: string) {
     audit: (limit: number, offset: number) =>
       send<AuditEvent[]>("audit?limit=" + limit + "&offset=" + offset),
     verify: () => send<Verification>("audit/verify", "POST"),
+    anchor: () => send<AnchorRecord>("audit/anchor", "POST"),
+    anchors: (limit = 50, offset = 0) =>
+      send<AnchorRecord[]>("audit/anchors?limit=" + limit + "&offset=" + offset),
     // The writer numbers this tenant's append-only events consecutively from 1.
     auditCount: async () => {
       const events = await send<{ seq: number }[]>("audit?limit=1&offset=0");

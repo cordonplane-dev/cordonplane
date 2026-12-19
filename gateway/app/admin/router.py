@@ -5,8 +5,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import ValidationError
 from sqlalchemy import text
 
-from app.admin.schemas import AuditEvent, PolicyInput, PolicyPatch, Review, Verification
-from app.audit.hash_chain import GENESIS_HASH, verify_chain
+from app.admin.schemas import (
+    AnchorRecord,
+    AuditEvent,
+    PolicyInput,
+    PolicyPatch,
+    Review,
+    Verification,
+)
+from app.audit.anchors import AnchorMismatch, DisabledSink, SinkUnavailable, anchor_sink
+from app.audit.checkpoints import NoEvents, inspect_chain, publish_head, receipts
 from app.core.config import get_settings
 from app.core.db import tenant_session
 from app.hitl.schemas import Approval, ApprovalError, Status
@@ -120,19 +128,34 @@ async def audit_log(
 
 @router.post("/audit/verify")
 async def verify_audit(admin: Admin) -> Verification:
-    async with tenant_session(admin.tenant_id) as session:
-        rows = await session.execute(
-            text("SELECT * FROM audit_events WHERE tenant_id=:tenant ORDER BY seq"),
-            {"tenant": admin.tenant_id},
-        )
-        events = [dict(row) for row in rows.mappings()]
-    secret = get_settings().hmac_signing_secret.get_secret_value().encode()
-    valid = not events or verify_chain(events, secret)
-    return Verification(
-        status="valid" if valid else "tampered",
-        event_count=len(events),
-        chain_head_hash=events[-1]["event_hash"] if events else GENESIS_HASH,
-    )
+    return await inspect_chain(admin.tenant_id, anchor_sink(get_settings()))
+
+
+@router.post(
+    "/audit/anchor",
+    responses={409: {"description": "Anchoring disabled, empty or inconsistent chain"}},
+)
+async def anchor_audit(admin: Admin) -> AnchorRecord:
+    sink = anchor_sink(get_settings())
+    if isinstance(sink, DisabledSink):
+        raise HTTPException(409, "Audit anchoring is disabled")
+    try:
+        return await publish_head(admin.tenant_id, sink)
+    except NoEvents as exc:
+        raise HTTPException(409, "No audit events yet") from exc
+    except AnchorMismatch as exc:
+        raise HTTPException(409, "Audit integrity check failed") from exc
+    except SinkUnavailable as exc:
+        raise HTTPException(503, "Anchor storage unavailable") from exc
+
+
+@router.get("/audit/anchors")
+async def audit_anchors(
+    admin: Admin,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[AnchorRecord]:
+    return await receipts(admin.tenant_id, limit, offset)
 
 
 @router.get("/hitl")

@@ -1,37 +1,13 @@
-import asyncio
-import ipaddress
-import socket
 from functools import partial
 
 import httpx
 from pydantic import JsonValue, TypeAdapter
 
 from app.core.config import get_settings
+from app.core.public_http import PublicAddressTransport as PublicMCPTransport
 
 TOOLS = frozenset({"get_customer_profile", "run_readonly_sql", "send_external_webhook"})
 OUTPUT = TypeAdapter(JsonValue, config={"allow_inf_nan": False})
-
-
-class PublicMCPTransport(httpx.AsyncHTTPTransport):
-    """Pin the checked address while retaining the configured TLS hostname."""
-
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        host = request.url.host
-        try:
-            async with asyncio.timeout(5):
-                records = await asyncio.get_running_loop().getaddrinfo(
-                    host, request.url.port or 443, type=socket.SOCK_STREAM
-                )
-        except OSError as exc:
-            raise httpx.ConnectError("MCP resolution failed") from exc
-        if not records:
-            raise httpx.ConnectError("No MCP address")
-        ip = ipaddress.ip_address(str(records[0][4][0]))
-        if not ip.is_global or ip.is_multicast:
-            raise ValueError("Non-public MCP address")
-        request.extensions["sni_hostname"] = host
-        request.url = request.url.copy_with(host=str(ip))
-        return await super().handle_async_request(request)
 
 
 def tool_url(tool: str) -> str:

@@ -85,12 +85,32 @@ function Audit({ admin }: { admin: Admin }) {
     [admin, page],
   );
   const list = useRows(load);
+  const loadLatest = useCallback(() => admin.anchors(1), [admin]);
+  const anchors = useRows(loadLatest);
+  const latest = anchors.rows?.[0];
+  const [anchoring, setAnchoring] = useState(false);
+  const busy = verifying || anchoring;
+
+  async function anchor() {
+    setAnchoring(true);
+    setError("");
+    try {
+      await admin.anchor();
+      await verify();
+    } catch (err) {
+      setError(messageFor(err));
+    } finally {
+      setAnchoring(false);
+      anchors.refresh();
+    }
+  }
   async function verify() {
     setReport(undefined);
     setError("");
     setVerifying(true);
     try {
       setReport(await admin.verify());
+      anchors.refresh();
       list.refresh();
     } catch (err) {
       setError(messageFor(err));
@@ -98,38 +118,64 @@ function Audit({ admin }: { admin: Admin }) {
       setVerifying(false);
     }
   }
-  const valid = report?.status === "valid";
+  const valid = report?.verified;
+  const title = report?.tail_truncation_detected
+    ? "Audit tail truncated"
+    : report?.anchor_mismatch
+      ? "Checkpoint signature or hash mismatch"
+      : report?.anchor_status === "sink_unavailable"
+        ? "External verification unavailable"
+        : valid ? "Chain verified" : "Chain tampered";
   return (
     <>
       <div className="heading">
         <h1>Audit log</h1>
-        <div className="flex gap-3">
+        <div className="flex flex-wrap gap-3">
           <button
             aria-label="Refresh audit events"
-            disabled={verifying || list.loading}
+            disabled={busy || list.loading}
             onClick={() => {
               setReport(undefined);
               setError("");
               list.refresh();
+              anchors.refresh();
             }}
           >
             <RefreshCw size={16} />
           </button>
-          <button className="primary" disabled={verifying} onClick={verify}>
+          <button disabled={busy} onClick={anchor}>
+            {anchoring ? "Anchoring…" : "Anchor Chain Head"}
+          </button>
+          <button className="primary" disabled={busy} onClick={verify}>
             <ShieldCheck size={18} />
             {verifying ? "Verifying…" : "Verify Hash Chain"}
           </button>
         </div>
       </div>
+      <div className="panel p-4 mb-4" aria-live="polite">
+        <h2>Latest recorded checkpoint</h2>
+        {anchors.loading ? "Loading…" : anchors.error ? (
+          <p role="alert">{anchors.error}</p>
+        ) : latest ? (
+          <p className="text-sm mt-2">
+            Sequence {latest.anchored_seq} · {latest.storage_backend} ·{" "}
+            <time dateTime={latest.created_at}>{new Date(latest.created_at).toLocaleString()}</time>
+          </p>
+        ) : "No checkpoint recorded for this tenant."}
+      </div>
       {report && (
         <section
-          role="status"
+          role={valid ? "status" : "alert"}
           className={"verification " + (valid ? "good" : "bad")}
         >
           <h2>
             {valid ? <ShieldCheck /> : <ShieldAlert />}
-            {valid ? "Verified" : "Tampered"} · {report.event_count} events
+            {title} · {report.event_count} events
           </h2>
+          <p>External anchor · {report.anchor_status}</p>
+          {report.anchor_status === "not_anchored" && (
+            <p>Internal check only. Missing recent events may go undetected.</p>
+          )}
           <p className="text-sm mt-2 break-all">
             Chain head <code>{report.chain_head_hash}</code>
           </p>

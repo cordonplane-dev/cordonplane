@@ -36,13 +36,13 @@ uv run --directory gateway --locked alembic upgrade head
 uv run --directory gateway --locked alembic current
 ```
 
-Expect `0004_provider_vault` at this revision. As the owner, inspect the table flags and verify that the five protected tables each show both flags true.
+Expect `0005_audit_chain_anchors` at this revision. As the owner, inspect the table flags and verify that the six protected tables each show both flags true.
 
 ```sql
 SELECT relname, relrowsecurity, relforcerowsecurity
 FROM pg_class
 WHERE relnamespace = 'public'::regnamespace
-  AND relname IN ('policies', 'audit_events', 'tenant_api_keys', 'hitl_approvals', 'tenant_provider_credentials')
+  AND relname IN ('policies', 'audit_events', 'tenant_api_keys', 'hitl_approvals', 'tenant_provider_credentials', 'audit_chain_anchors')
 ORDER BY relname;
 ```
 
@@ -82,13 +82,41 @@ The same secret drives [API key lookup](../gateway/app/middleware/auth.py) and [
 
 The [provider vault](../gateway/app/llm/vault.py) uses this key to wrap per-credential encryption keys. Replacing it alone makes existing envelopes unreadable. Before rotation, inventory credentials and backups, pause writes and rehearse a controlled rewrap or re-provisioning of provider credentials on a copy. There is no automatic rewrap command. Verify provider access before retiring the old key and preserve the matching key version for protected backups. See the [deployment checklist](DEPLOYMENT.md).
 
+## Publish audit checkpoints
+
+The default `AUDIT_ANCHOR_BACKEND=none` performs no storage requests. For an offline rehearsal, set `AUDIT_ANCHOR_BACKEND=local_file` and restart the gateway. The default directory is the ignored `.audit-anchors/` at the repository root. Use `AUDIT_ANCHOR_LOCAL_DIR` for an absolute, private, persistent location outside the repository. All workers and the job must share the same storage, signing secret and settings. The local filesystem must support hard links.
+
+1. Generate at least one audit event. In Audit Log choose **Anchor Chain Head** or call `POST /v1/admin/audit/anchor` with a tenant Admin key. A 409 means disabled storage, no events or inconsistent evidence. A 503 indicates storage or dependency failure. Investigate before retrying.
+2. Inspect `GET /v1/admin/audit/anchors?limit=50&offset=0`. Receipts are newest sequence first. A retry against the same backend and sequence reuses the signed object and receipt. External publication precedes database commit, so a failed receipt insert can leave valid external evidence.
+3. Choose **Verify Hash Chain** or call `POST /v1/admin/audit/verify`. Check both `verified` and `anchor_status`. The original `status`, `event_count` and `chain_head_hash` remain available.
+
+| Anchor status | Action |
+| --- | --- |
+| `verified` | The signed checkpoint matches its historical row. Require overall `verified=true` too. |
+| `not_anchored` | Only the internal chain was checked. Confirm backend selection and publish the first checkpoint. |
+| `tail_truncated` | The retained sequence is below the checkpoint. Preserve evidence immediately. |
+| `mismatch` | Investigate the signature, tenant, file name and event hash. |
+| `sink_unavailable` | Verification is incomplete even if legacy status is valid. Check access, connectivity and missing or stale objects. |
+
+For nightly execution, schedule the following from the checkout root using the restricted runtime role. The job skips empty histories, reports per-tenant failures and exits nonzero on failure. Disabled mode exits successfully without work. Monitor receipt age independently. Verification scans each tenant's retained history.
+
+```sh
+uv run --directory gateway python ../scripts/anchor_audit_heads.py
+```
+
+### Optional S3-compatible storage
+
+Only enable this mode after reviewing storage and request costs. Tests use mocks. Set `AUDIT_ANCHOR_BACKEND=s3_compatible`, an HTTPS origin without a trailing slash in `AUDIT_ANCHOR_S3_ENDPOINT`, the bucket in `AUDIT_ANCHOR_S3_BUCKET`, and the matching `AUDIT_ANCHOR_S3_REGION` (auto for R2). Provide `AUDIT_ANCHOR_S3_ACCESS_KEY_ID` and `AUDIT_ANCHOR_S3_SECRET_ACCESS_KEY` through a secret manager. Use a dedicated bucket per environment. Grant only prefix-scoped list, read and conditional create permissions under `anchors/v1/`, plus retention permission if required.
+
+Use path-style SigV4 and a general-purpose bucket supporting lexicographic [ListObjectsV2](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html). Inverted sequence names put the newest checkpoint first. For buckets with [Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html), pair `AUDIT_ANCHOR_S3_LOCK_MODE=GOVERNANCE` or `COMPLIANCE` with positive `AUDIT_ANCHOR_S3_RETENTION_DAYS`. Confirm retention policy before enabling irreversible locks. Leave mode `none` and days zero for providers without these headers. Review [R2 compatibility](https://developers.cloudflare.com/r2/api/s3/api/) separately. When moving stores, copy and validate existing evidence before switching all processes. Do not disable verification to hide an outage.
+
 ## Respond to a verification alert
 
 1. **Classify.** With the tenant Admin key, repeat `POST /v1/admin/audit/verify` using the [curl example](../README.md#invoke-and-verify-with-curl). Distinguish a 401, 403 or 503 from a successful HTTP response with `status=tampered`. Capture UTC time, tenant ID, request ID, revision, status, event count and reported head. Treat the reported head as untrusted.
 2. **Contain.** Escalate to the security and database owners. Suspend affected invocations and review actions at the ingress or stop the affected workers. Preserve a restricted snapshot, deployment records and key-version history before recovery. Keep secrets and raw data out of the incident ticket.
 3. **Compare.** Confirm the branch, tenant and signing-secret version. Inspect `GET /v1/admin/audit?limit=50&offset=0` and subsequent pages in newest-first order. On a protected copy, verify events in ascending sequence with the appropriate trusted key. Locate the first missing sequence, wrong predecessor or invalid digest. Check for restores and privileged changes.
 4. **Check for rollback.** Compare any separately stored trusted hash at its original sequence. A shorter chain or different hash at that sequence needs investigation even when the endpoint reports `valid`. An empty chain returns count zero and a zero genesis hash. Without an external checkpoint, document the uncertainty about missing tail events. See the [threat model](SECURITY.md).
-5. **Recover.** Keep original evidence intact. Validate a known-good recovery copy against independent records, reconcile later tool actions and approvals, and resolve credential exposure. Resume only after the incident owner approves a verified recovery. Repeat verification and preserve a fresh external checkpoint. The repository provides no automated alert or checkpoint service.
+5. **Recover.** Keep original evidence intact. Validate a known-good recovery copy against independent records, reconcile later tool actions and approvals, and resolve credential exposure. Resume only after the incident owner approves a verified recovery. Repeat verification and preserve a fresh external checkpoint. Configure alerting and job scheduling outside the gateway.
 
 ## Native verification
 

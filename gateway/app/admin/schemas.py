@@ -68,7 +68,28 @@ class AuditEvent(BaseModel):
     llm_usage: dict[str, Any] | None = None
 
 
+class AnchorRecord(BaseModel):
+    id: UUID
+    tenant_id: UUID
+    anchored_seq: int
+    chain_head_hash: str
+    checkpoint_signature: str
+    storage_backend: Literal["local_file", "s3_compatible"]
+    external_ref: str
+    status: Literal["published"]
+    created_at: datetime
+
+
+AnchorStatus = Literal[
+    "verified", "not_anchored", "tail_truncated", "mismatch", "sink_unavailable"
+]
+
+
 class Verification(BaseModel):
     status: Literal["valid", "tampered"]
     chain_head_hash: str
     event_count: int
+    verified: bool
+    anchor_status: AnchorStatus
+    tail_truncation_detected: bool
+    anchor_mismatch: bool

@@ -5,7 +5,17 @@ from scripts.smoke_deploy import main
 
 @pytest.mark.parametrize(
     "failure",
-    ["", "headers", "anonymous", "readiness", "audit", "timeout", "web", "redirect"],
+    [
+        "",
+        "headers",
+        "anonymous",
+        "readiness",
+        "audit",
+        "timeout",
+        "web",
+        "redirect",
+        "sink",
+    ],
 )
 def test_smoke(capsys, failure):
     calls = []
@@ -41,7 +51,10 @@ def test_smoke(capsys, failure):
                 raise httpx.ReadTimeout("private-fixture")
             return httpx.Response(
                 200,
-                json={"status": "tampered" if failure == "audit" else "valid"},
+                json={
+                    "status": "tampered" if failure == "audit" else "valid",
+                    "verified": failure != "sink",
+                },
                 headers=headers,
             )
         return httpx.Response(
