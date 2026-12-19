@@ -37,7 +37,7 @@ async def invoke(provider: Provider, actor: Principal, body: Completion) -> Resp
     try:
         key = await credential(actor.tenant_id, provider)
         with span("pii_redact"):
-            meter.redactions = await sanitize(params, get_redactor())
+            meter.redactions = await sanitize(params, await get_redactor())
         # UTF-8 bytes bound text token count; include message framing overhead.
         meter.input_bound = (
             len(json.dumps(params, ensure_ascii=False).encode())

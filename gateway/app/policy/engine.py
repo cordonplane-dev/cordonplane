@@ -1,4 +1,6 @@
 from collections.abc import Iterable
+from functools import lru_cache
+from typing import Any
 
 from cel_expr_python import cel  # type: ignore[import-untyped]
 
@@ -23,9 +25,15 @@ _ENV = cel.NewEnv(
 )
 
 
+@lru_cache(maxsize=256)
+def compile_expression(source: str) -> Any:
+    # Exact source is the cache key. Never cache a tenant's rules or a decision.
+    return _ENV.compile(source)
+
+
 def validate_expression(source: str) -> None:
     try:
-        result_type = _ENV.compile(source).return_type()
+        result_type = compile_expression(source).return_type()
     except Exception as exc:
         raise ValueError("Invalid CEL expression") from exc
     if result_type not in (cel.Type.BOOL, cel.Type.DYN):
@@ -52,7 +60,7 @@ def evaluate_policies(
     count = 0
     for count, rule in enumerate(ordered, 1):
         try:
-            expression = _ENV.compile(rule.cel_expression)
+            expression = compile_expression(rule.cel_expression)
         except Exception:  # noqa: BLE001 - Fail closed for all native CEL errors.
             return PolicyDecision(
                 effect="deny", reason="cel_compile_error", evaluated_count=count

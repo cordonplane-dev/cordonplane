@@ -12,9 +12,6 @@ from unittest.mock import patch
 from uuid import UUID
 
 import httpx
-from sqlalchemy import create_engine, text
-from sqlalchemy.pool import StaticPool
-
 from app.admin import router as admin
 from app.audit import writer
 from app.budget import enforcer
@@ -23,6 +20,8 @@ from app.core.config import Settings
 from app.main import app
 from app.middleware import auth
 from app.proxy import client, router
+from sqlalchemy import create_engine, text
+from sqlalchemy.pool import StaticPool
 
 ROOT = Path(__file__).resolve().parents[1]
 TENANT = UUID(int=1)
@@ -95,12 +94,24 @@ class LocalSessions:
             yield SimpleNamespace(execute=execute, scalar=scalar)
 
 
+def fixture_headers(index, role):
+    suffix = f"-{index}" if index else ""
+    return {"X-API-Key": f"fixture-{role}{suffix}"}
+
+
 class LocalBudget:
     """Single-worker fixed-window stand-in for Redis EVAL."""
 
     def __init__(self):
-        self.requests = 0
-        self.spent = 0
+        self.buckets = {}
+
+    @property
+    def requests(self):
+        return sum(b[0] for b in self.buckets.values())
+
+    @property
+    def spent(self):
+        return sum(b[1] for b in self.buckets.values())
 
     async def __aenter__(self):
         return self
@@ -109,22 +120,23 @@ class LocalBudget:
         pass
 
     async def eval(self, script, numkeys, key, *args):
+        bucket = self.buckets.setdefault(key, [0, 0])
         if script == enforcer.REFUND:
-            self.spent = max(0, self.spent - args[1])
+            bucket[1] = max(0, bucket[1] - args[1])
             return 1
         assert script == enforcer.RESERVE
         cost, rpm, limit = args
-        if self.requests >= rpm:
+        if bucket[0] >= rpm:
             return [-1, 0]
-        if self.spent + cost > limit:
+        if bucket[1] + cost > limit:
             return [-2, 0]
-        self.requests += 1
-        self.spent += cost
+        bucket[0] += 1
+        bucket[1] += cost
         return [1, 0]
 
 
 @asynccontextmanager
-async def offline_gateway(*, anchor_dir: Path | None = None):
+async def offline_gateway(*, anchor_dir: Path | None = None, tenants=1):
     settings = Settings(
         _env_file=None,
         audit_anchor_backend="local_file" if anchor_dir else "none",
@@ -184,12 +196,15 @@ async def offline_gateway(*, anchor_dir: Path | None = None):
             raw.create_function(
                 "clock_timestamp", 0, lambda: datetime.now(UTC).isoformat()
             )
-            raw.execute("INSERT INTO tenants VALUES (?, 'active')", (str(TENANT),))
-            for role, headers in (("reader", USER), ("admin", ADMIN)):
-                raw.execute(
-                    "INSERT INTO tenant_api_keys VALUES (?,?,?,?,1)",
-                    (str(TENANT), auth.key_digest(headers["X-API-Key"]), role, role),
-                )
+            for index in range(tenants):
+                tenant = str(UUID(int=index + 1))
+                raw.execute("INSERT INTO tenants VALUES (?, 'active')", (tenant,))
+                for role in ("reader", "admin"):
+                    key = fixture_headers(index, role)["X-API-Key"]
+                    raw.execute(
+                        "INSERT INTO tenant_api_keys VALUES (?,?,?,?,1)",
+                        (tenant, auth.key_digest(key), role, role),
+                    )
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://gateway"
         ) as api:
@@ -210,7 +225,7 @@ async def offline_gateway(*, anchor_dir: Path | None = None):
             yield api, calls, engine
 
 
-async def seed_policies(api):
+async def seed_policies(api, index=0):
     for name, expression, effect in [
         ("Sandbox tools", "true", "allow"),
         (
@@ -221,7 +236,7 @@ async def seed_policies(api):
     ]:
         response = await api.post(
             "/v1/admin/policies",
-            headers=ADMIN,
+            headers=fixture_headers(index, "admin"),
             json={"name": name, "cel_expression": expression, "effect": effect},
         )
         response.raise_for_status()

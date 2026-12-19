@@ -21,6 +21,7 @@ class CorsSettings(BaseSettings):
         hide_input_in_errors=True,
     )
     app_env: str = "development"
+    pii_spacy_model: str = "en_core_web_sm"
     otel_exporter_otlp_endpoint: str = ""
     otel_service_name: str = "cordonplane-gateway"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
@@ -110,7 +111,7 @@ class Settings(CorsSettings):
     redis_key_prefix: str = Field(min_length=1)
     master_encryption_key: SecretStr
     hmac_signing_secret: SecretStr
-    pii_spacy_model: str
+    pii_spacy_model: str = Field(...)
     hitl_threshold_usd: float = Field(default=10, ge=0, allow_inf_nan=False)
     hitl_ttl_minutes: int = Field(default=15, gt=0)
     mcp_upstream: str = "http://127.0.0.1:8000"
