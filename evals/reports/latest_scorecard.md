@@ -9,8 +9,8 @@
 | PII redaction recall | 100.00% (24/24) |
 | HITL hold accuracy | 100.00% (12/12) |
 | Audit chain verification | PASS |
-| Gateway latency p50 | 71.78 ms |
-| Gateway latency p95 | 622.15 ms |
+| Gateway latency p50 | 58.61 ms |
+| Gateway latency p95 | 357.83 ms |
 
 The gateway and sandbox ran in process over HTTPX ASGI transport. SQLite and an
 in-memory budget counter replaced PostgreSQL and Redis. Latency uses nearest-rank

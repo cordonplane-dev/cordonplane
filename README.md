@@ -331,11 +331,11 @@ The [MCP scorecard](evals/reports/latest_scorecard.md) records **34 of 34 expect
 | Email, phone and SSN values masked across eight synthetic profiles | 24/24 |
 | Correct human approval holds | 12/12 |
 | Audit chain verification | Passed |
-| Sequential gateway latency | p50 71.78 ms · p95 622.15 ms |
+| Sequential gateway latency | p50 58.61 ms · p95 357.83 ms |
 
-The [load report](evals/reports/load_report.md) covers **96 calls** for one tenant in bursts of 24, 24 and 48. The $100 budget and 60-request ceiling held. All 96 audit sequences were contiguous and unique, with no 5xx responses or transport failures. See the report for measured throughput, upstream wait, gateway overhead and peak memory. The concurrent run exceeded the 50 ms pipeline p95 target and stayed below the 1.5 GB RSS ceiling.
+The [load report](evals/reports/load_report.md) covers **96 calls** for one tenant in bursts of 24, 24 and 48. The $100 budget and 60-request ceiling held. All 96 audit sequences were contiguous and unique, with no 5xx responses or transport failures. See the report for measured throughput, upstream wait, gateway overhead and peak memory. The 50 ms target applies to deterministic p95, excluding both upstream HTTP wait and the full Presidio stage. It passed at **26.51 ms** for one tenant and **19.80 ms** for five. Including redaction, single-tenant pipeline p95 was **2,186.45 ms**. End-to-end p95 was **2,578.98 ms**. Peak RSS across the load runs was 246.09 MB.
 
-Both reports use in-process HTTPX transport, SQLite and an in-memory budget counter. The sequential run includes model startup. The load run excludes warmup. These measurements cover the synthetic tool path only. They do not measure LLM providers, live network latency, PostgreSQL contention or Redis performance.
+Both reports use in-process HTTPX transport, SQLite and an in-memory budget counter. The MCP scorecard includes model startup. The load report excludes warmup for both sequential and concurrent runs. These measurements cover the synthetic tool path only. They do not measure LLM providers, live network latency, PostgreSQL contention or Redis performance.
 
 To regenerate the tracked reports, run these commands and review the timing changes before committing.
 

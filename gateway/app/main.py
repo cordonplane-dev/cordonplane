@@ -8,7 +8,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy import text
-from starlette.middleware.base import RequestResponseEndpoint
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.admin.providers import router as providers_router
 from app.admin.router import router as admin_router
@@ -19,7 +20,8 @@ from app.core.metrics import render
 from app.core.redis import redis_client
 from app.core.telemetry import tracing
 from app.llm.router import router as llm_router
-from app.middleware.context import request_context
+from app.middleware.context import RequestContext
+from app.pii.redactor import PresidioPIIRedactor
 from app.proxy.router import router
 
 # Development liveness works without a database configuration. Production must
@@ -35,11 +37,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         configure(runtime.log_level, runtime.log_format),
         tracing(runtime.otel_exporter_otlp_endpoint, runtime.otel_service_name),
     ):
+        await PresidioPIIRedactor(runtime.pii_spacy_model).redact("warmup@example.org")
         yield
 
 
 app = FastAPI(lifespan=lifespan)
-app.middleware("http")(request_context)
+app.add_middleware(RequestContext)
 app.include_router(router)
 app.include_router(admin_router)
 app.include_router(providers_router)
@@ -59,21 +62,27 @@ app.add_middleware(
 )
 
 
-@app.middleware("http")
-async def security_headers(
-    request: Request, call_next: RequestResponseEndpoint
-) -> Response:
-    response = await call_next(request)
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Referrer-Policy"] = "no-referrer"
-    if request.url.path.startswith("/v1/"):
-        response.headers["Cache-Control"] = "no-store"
-    if runtime.production:
-        response.headers["Strict-Transport-Security"] = "max-age=31536000"
-    return response
+class SecurityHeaders:
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async def respond(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["X-Content-Type-Options"] = "nosniff"
+                headers["X-Frame-Options"] = "DENY"
+                headers["Referrer-Policy"] = "no-referrer"
+                if scope["path"].startswith("/v1/"):
+                    headers["Cache-Control"] = "no-store"
+                if runtime.production:
+                    headers["Strict-Transport-Security"] = "max-age=31536000"
+            await send(message)
+
+        await self.app(scope, receive, respond)
 
 
+app.add_middleware(SecurityHeaders)
 app.add_middleware(RequestLogging)
 
 

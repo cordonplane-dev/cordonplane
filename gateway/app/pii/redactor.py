@@ -1,8 +1,12 @@
 import asyncio
 import re
 from collections import Counter
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from functools import lru_cache
 from importlib.util import find_spec
+from itertools import islice
 
 from presidio_analyzer import AnalyzerEngine
 from presidio_analyzer.nlp_engine import NlpEngineProvider
@@ -37,7 +41,12 @@ SENSITIVE = {
 }
 
 
-@lru_cache
+# Bound spaCy CPU contention independently of the default asyncio pool.
+_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="presidio")
+_anonymizer = AnonymizerEngine()
+
+
+@lru_cache(maxsize=1)
 def analyzer(model: str) -> AnalyzerEngine:
     if find_spec(model) is None:
         raise RuntimeError("Configured spaCy model is not installed")
@@ -50,18 +59,46 @@ def analyzer(model: str) -> AnalyzerEngine:
     return AnalyzerEngine(nlp_engine=provider.create_engine())
 
 
+def hidden_key(key: str) -> bool:
+    return re.sub(r"[^a-z0-9]", "", key.lower()) in SENSITIVE
+
+
+def field_texts(item: JsonValue, sensitive: bool = False) -> Iterator[str]:
+    """Mirror walk's ordinary fields. Sensitive values retain their own handling."""
+    if isinstance(item, dict):
+        for key, child in item.items():
+            if key:
+                yield key
+            yield from field_texts(child, hidden_key(key))
+    elif isinstance(item, list):
+        for child in item:
+            yield from field_texts(child, sensitive)
+    elif not sensitive and (isinstance(item, str) or type(item) is int) and str(item):
+        yield str(item)
+
+
 class PresidioPIIRedactor:
     def __init__(self, model: str = "en_core_web_sm"):
         self.model = model
 
     async def redact(self, value: JsonValue) -> tuple[JsonValue, dict[str, int]]:
-        clean, metadata = await asyncio.to_thread(self.inspect, value)
+        clean, metadata = await asyncio.get_running_loop().run_in_executor(
+            _workers, copy_context().run, self.inspect, value
+        )
         return clean, metadata.entity_counts
 
     def inspect(self, value: JsonValue) -> tuple[JsonValue, RedactionMetadata]:
         counts: Counter[str] = Counter()
         paths: list[str] = []
-        anonymizer = AnonymizerEngine()
+        # Vectorize only small payloads. No cross-request text or result cache.
+        texts = list(islice(field_texts(value), 33))
+        engine = analyzer(self.model)
+        artifacts = {}
+        if 1 < len(texts) <= 32 and sum(map(len, texts)) <= 32768:
+            for pair in engine.nlp_engine.process_batch(
+                texts, language="en", batch_size=32
+            ):
+                artifacts[pair[0]] = pair[1]
 
         def sanitize(text: str, path: str, sensitive: bool = False) -> str:
             if not text:
@@ -74,7 +111,8 @@ class PresidioPIIRedactor:
             if sensitive and not any(a == 0 and b == len(text) for a, b, _ in spans):
                 spans = [(0, len(text), "API_KEY")]
             else:
-                findings = analyzer(self.model).analyze(
+                findings = engine.analyze(
+                    nlp_artifacts=artifacts.get(text),
                     text=text,
                     language="en",
                     entities=["EMAIL_ADDRESS", "PHONE_NUMBER", "US_SSN", "CREDIT_CARD"],
@@ -101,7 +139,7 @@ class PresidioPIIRedactor:
                 operator = OperatorConfig(
                     "replace", {"new_value": f"<{kind}_{counts[kind]}>"}
                 )
-                result = anonymizer.anonymize(
+                result = _anonymizer.anonymize(
                     text=text[start:end],
                     analyzer_results=[RecognizerResult(kind, 0, end - start, 1.0)],
                     operators={kind: operator},
@@ -117,7 +155,7 @@ class PresidioPIIRedactor:
                     safe_key = sanitize(key, path + ".<key>")
                     if safe_key in output:
                         raise ValueError("Redacted field name collision")
-                    hidden = re.sub(r"[^a-z0-9]", "", key.lower()) in SENSITIVE
+                    hidden = hidden_key(key)
                     output[safe_key] = walk(child, f"{path}.{safe_key}", hidden)
                 return output
             if isinstance(item, list):

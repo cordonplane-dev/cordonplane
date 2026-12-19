@@ -30,7 +30,8 @@ from app.proxy.hooks import (
 router = APIRouter()
 
 
-def get_redactor() -> PresidioPIIRedactor:
+# Inline cheap dependency factories instead of scheduling two worker trips.
+async def get_redactor() -> PresidioPIIRedactor:
     return PresidioPIIRedactor(get_settings().pii_spacy_model)
 
 
@@ -45,7 +46,7 @@ class InvokeRequest(EvaluationContext):
         raise ValueError("Expected UUID string")
 
 
-def get_gate(
+async def get_gate(
     body: InvokeRequest,
     request: Request,
     redactor: Annotated[PIIRedactorProtocol, Depends(get_redactor)],
