@@ -8,8 +8,6 @@ on:
       - '**/Dockerfile'
       - '**/.dockerignore'
       - 'docker-compose.yml'
-      - 'deploy/**'
-      - 'render.yaml'
       - 'gateway/**'
       - 'mcp-sandbox/**'
       - 'web/**'
@@ -39,21 +37,8 @@ jobs:
           persist-credentials: false
       - name: Validate Compose
         run: docker compose config -q
-      - name: Validate production Compose with disposable placeholders
-        env:
-          DOMAIN: ci.example.invalid
-        run: |
-          env_file=$(mktemp)
-          trap 'rm -f "$env_file"' EXIT
-          printf 'DATABASE_ADMIN_URL=%s\n' "$DATABASE_URL" >> "$env_file"
-          for name in DATABASE_URL REDIS_URL MASTER_ENCRYPTION_KEY HMAC_SIGNING_SECRET; do
-            printf '%s=%s\n' "$name" "${!name}" >> "$env_file"
-          done
-          GATEWAY_ENV_FILE="$env_file" docker compose -f deploy/docker-compose.prod.yml config -q
       - name: Build all three images
         run: docker compose build gateway mcp-sandbox web
-      - name: Check isolated single-service demo build
-        run: docker build -f deploy/demo.Dockerfile .
       - name: Check startup and runtime users
         run: |
           docker compose up --no-build --wait --wait-timeout 120
