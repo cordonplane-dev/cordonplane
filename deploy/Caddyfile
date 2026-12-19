@@ -1,0 +1,10 @@
+{$DOMAIN} {
+    handle_path /api/* {
+        reverse_proxy gateway:8000 {
+            flush_interval -1
+        }
+    }
+    handle {
+        reverse_proxy web:3000
+    }
+}

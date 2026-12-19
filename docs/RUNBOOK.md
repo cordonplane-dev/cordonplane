@@ -36,13 +36,13 @@ uv run --directory gateway --locked alembic upgrade head
 uv run --directory gateway --locked alembic current
 ```
 
-Expect `0003_hitl_approvals` at this revision. As the owner, inspect the table flags and verify that the four protected tables each show both flags true.
+Expect `0004_provider_vault` at this revision. As the owner, inspect the table flags and verify that the five protected tables each show both flags true.
 
 ```sql
 SELECT relname, relrowsecurity, relforcerowsecurity
 FROM pg_class
 WHERE relnamespace = 'public'::regnamespace
-  AND relname IN ('policies', 'audit_events', 'tenant_api_keys', 'hitl_approvals')
+  AND relname IN ('policies', 'audit_events', 'tenant_api_keys', 'hitl_approvals', 'tenant_provider_credentials')
 ORDER BY relname;
 ```
 
@@ -80,7 +80,7 @@ The same secret drives [API key lookup](../gateway/app/middleware/auth.py) and [
 
 ### MASTER_ENCRYPTION_KEY
 
-The [configuration](../gateway/app/core/config.py) requires this value. The current gateway has no encryption or decryption consumer for it. Check external consumers first. If none depend on the old value, generate a fresh independent value, replace it in the secret store, restart, then check readiness, invocation and verification. Retire the old version under the retention policy. Changing it neither rotates API credentials nor re-encrypts records.
+The [provider vault](../gateway/app/llm/vault.py) uses this key to wrap per-credential encryption keys. Replacing it alone makes existing envelopes unreadable. Before rotation, inventory credentials and backups, pause writes and rehearse a controlled rewrap or re-provisioning of provider credentials on a copy. There is no automatic rewrap command. Verify provider access before retiring the old key and preserve the matching key version for protected backups. See the [deployment checklist](DEPLOYMENT.md).
 
 ## Respond to a verification alert
 

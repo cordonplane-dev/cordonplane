@@ -4,7 +4,7 @@
 
 A support agent can read a customer profile with sensitive fields masked. The same agent gets a denial for an unapproved SQL query and must wait for a human to approve an external webhook. For model requests, the agent uses a gateway key while CordonPlane keeps the provider credential in an encrypted vault.
 
-[Quickstart](#native-quickstart) · [Playground](#try-the-four-playground-scenarios) · [HTTP API](#http-api) · [LLM setup](#provider-vault-and-http-llm-proxy) · [Benchmarks](#measured-results) · [Threat model](docs/SECURITY.md) · [Runbook](docs/RUNBOOK.md)
+[Quickstart](#native-quickstart) · [Playground](#try-the-four-playground-scenarios) · [HTTP API](#http-api) · [LLM setup](#provider-vault-and-http-llm-proxy) · [Benchmarks](#measured-results) · [Threat model](docs/SECURITY.md) · [Runbook](docs/RUNBOOK.md) · [Deployment](docs/DEPLOYMENT.md)
 
 ## Choose a starting point
 

@@ -1,20 +1,27 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from starlette.middleware.base import RequestResponseEndpoint
 
 from app.admin.providers import router as providers_router
 from app.admin.router import router as admin_router
-from app.core.config import CorsSettings
+from app.core.config import CorsSettings, get_settings
 from app.core.db import session_factory
 from app.core.redis import redis_client
 from app.llm.router import router as llm_router
 from app.middleware.context import request_context
 from app.proxy.router import router
+
+# Development liveness works without a database configuration. Production must
+# validate the entire settings object before the ASGI app can accept traffic.
+runtime = CorsSettings()
+if runtime.production:
+    runtime = get_settings()
 
 app = FastAPI()
 app.middleware("http")(request_context)
@@ -24,11 +31,26 @@ app.include_router(providers_router)
 app.include_router(llm_router)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=CorsSettings().cors_allowed_origins,
+    allow_origins=runtime.cors_allowed_origins,
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["Authorization", "X-API-Key", "X-Approval-ID", "Content-Type"],
     expose_headers=["X-Request-ID"],
 )
+
+
+@app.middleware("http")
+async def security_headers(
+    request: Request, call_next: RequestResponseEndpoint
+) -> Response:
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    if request.url.path.startswith("/v1/"):
+        response.headers["Cache-Control"] = "no-store"
+    if runtime.production:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000"
+    return response
 
 
 @app.exception_handler(RequestValidationError)
