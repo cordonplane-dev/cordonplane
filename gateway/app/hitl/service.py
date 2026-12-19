@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from app.audit.hash_chain import payload_sha256
+from app.core.metrics import hitl
 from app.hitl import repository
 from app.hitl.schemas import Approval, ApprovalError, Status
 from app.pii.redactor import PresidioPIIRedactor
@@ -56,6 +57,7 @@ class HITLGateService:
             expires_at=datetime.now(UTC) + self.ttl,
         )
         await repository.create(approval)
+        hitl("pending")
         return ApprovalHold(
             approval_id=approval.id, reason=reason, expires_at=approval.expires_at
         )
@@ -94,6 +96,7 @@ class HITLGateService:
                 approval.review_note = note
             else:
                 raise ApprovalError("Invalid approval transition")
+        hitl(approval.status)
         # Commit expiry before rejecting a late decision.
         if approval.status != target:
             raise ApprovalError("Approval expired")

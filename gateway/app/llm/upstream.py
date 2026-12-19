@@ -12,6 +12,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import SecretStr
 from starlette.types import Receive, Scope, Send
 
+from app.core.telemetry import upstream_wait
 from app.llm.billing import Meter
 from app.llm.vault import ORIGINS
 
@@ -70,7 +71,12 @@ class Relay(StreamingResponse):
         # Buffer only a single SSE event, including multi-line data.
         pending = bytearray()
         try:
-            async for chunk in self.upstream.aiter_bytes():
+            chunks = self.upstream.aiter_bytes()
+            while True:
+                with upstream_wait():
+                    chunk = await anext(chunks, None)
+                if chunk is None:
+                    break
                 pending.extend(chunk)
                 while True:
                     end = pending.find(b"\n\n")

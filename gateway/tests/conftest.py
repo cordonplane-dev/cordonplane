@@ -17,6 +17,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.core import db
 from app.core.config import ENV_FILE, get_settings
 
+# TestClient enters the real lifespan. Ignore any developer OTLP endpoint.
+os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = ""
+
 
 @pytest.fixture
 def require_database():

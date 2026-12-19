@@ -5,6 +5,7 @@ from pydantic import JsonValue, TypeAdapter
 
 from app.core.config import get_settings
 from app.core.public_http import PublicAddressTransport as PublicMCPTransport
+from app.core.telemetry import upstream_wait
 
 TOOLS = frozenset({"get_customer_profile", "run_readonly_sql", "send_external_webhook"})
 OUTPUT = TypeAdapter(JsonValue, config={"allow_inf_nan": False})
@@ -42,6 +43,7 @@ async def invoke(url: str, arguments: dict[str, JsonValue]) -> JsonValue:
         if public_only
         else factory()
     ) as client:
-        response = await client.post(url, json=arguments)
+        with upstream_wait():
+            response = await client.post(url, json=arguments)
         response.raise_for_status()
         return OUTPUT.validate_json(response.content)

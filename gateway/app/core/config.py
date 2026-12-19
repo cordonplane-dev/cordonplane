@@ -21,6 +21,11 @@ class CorsSettings(BaseSettings):
         hide_input_in_errors=True,
     )
     app_env: str = "development"
+    otel_exporter_otlp_endpoint: str = ""
+    otel_service_name: str = "cordonplane-gateway"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    log_format: Literal["json", "text"] = "json"
+    metrics_auth_token: SecretStr = SecretStr("")
     cors_allowed_origins: tuple[str, ...] = ("http://localhost:3000",)
 
     @property

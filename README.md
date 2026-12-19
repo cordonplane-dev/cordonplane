@@ -278,6 +278,24 @@ Reported usage settles the reservation in microdollars. A rejected upstream requ
 | Retained history is verifiable | [Chain verifier](gateway/app/audit/hash_chain.py) checks tenant, sequence, previous hash and HMAC-SHA256. Tail loss needs an independent checkpoint. |
 | Browser keys are transient | [Console](web/src/app/console.tsx) and [Playground](web/src/app/playground/session.tsx) keep separate credentials in React memory. Reloading clears them. |
 
+## Gateway observability
+
+The gateway emits JSON request logs by default. Set `LOG_LEVEL` or choose
+`LOG_FORMAT=text` for local debugging. Use a short, opaque `X-Request-ID` to
+correlate responses with logs. The gateway replaces missing or unsafe IDs.
+
+`GET /metrics` exposes process-local Prometheus counters and histograms.
+Set a dedicated `METRICS_AUTH_TOKEN` and send it as a bearer credential.
+Without a token, development allows anonymous scraping and production returns
+404. Keep the endpoint private and scrape each worker separately. Pipeline
+time excludes upstream HTTP waits and includes local queueing.
+
+Tracing is off by default. To enable OTLP/HTTP, set
+`OTEL_EXPORTER_OTLP_ENDPOINT` to a trusted collector base URL. The gateway
+appends `/v1/traces` and uses `OTEL_SERVICE_NAME` for the service identity.
+Spans contain stage names and timings. Logs include authenticated tenant IDs,
+so restrict log access and retention.
+
 ## Verification
 
 From the repository root, install the gateway dependencies and run the checks below. The marker filter excludes live integration tests even when a private development configuration exists. The [LLM tests](gateway/tests/test_llm.py) use synthetic credentials and mocked HTTP responses.
@@ -315,7 +333,7 @@ The [MCP scorecard](evals/reports/latest_scorecard.md) records **34 of 34 expect
 | Audit chain verification | Passed |
 | Sequential gateway latency | p50 71.78 ms · p95 622.15 ms |
 
-The [load report](evals/reports/load_report.md) covers **96 calls** for one tenant in bursts of 24, 24 and 48. The $100 budget and 60-request ceiling held. All 96 audit sequences were contiguous and unique, with no 5xx responses or transport failures. Throughput was 5.97 requests/s, with p50 of 2,752.33 ms and p95 of 8,450.61 ms.
+The [load report](evals/reports/load_report.md) covers **96 calls** for one tenant in bursts of 24, 24 and 48. The $100 budget and 60-request ceiling held. All 96 audit sequences were contiguous and unique, with no 5xx responses or transport failures. See the report for measured throughput, upstream wait, gateway overhead and peak memory. The concurrent run exceeded the 50 ms pipeline p95 target and stayed below the 1.5 GB RSS ceiling.
 
 Both reports use in-process HTTPX transport, SQLite and an in-memory budget counter. The sequential run includes model startup. The load run excludes warmup. These measurements cover the synthetic tool path only. They do not measure LLM providers, live network latency, PostgreSQL contention or Redis performance.
 

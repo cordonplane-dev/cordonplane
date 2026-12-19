@@ -17,6 +17,7 @@ from app.audit.anchors import AnchorMismatch, DisabledSink, SinkUnavailable, anc
 from app.audit.checkpoints import NoEvents, inspect_chain, publish_head, receipts
 from app.core.config import get_settings
 from app.core.db import tenant_session
+from app.core.metrics import hitl
 from app.hitl.schemas import Approval, ApprovalError, Status
 from app.hitl.service import HITLGateService
 from app.middleware.auth import Principal
@@ -161,7 +162,7 @@ async def audit_anchors(
 @router.get("/hitl")
 async def approvals(admin: Admin, status: Status | None = None) -> list[Approval]:
     async with tenant_session(admin.tenant_id) as session:
-        await session.execute(
+        expired = await session.execute(
             text("""
             UPDATE hitl_approvals SET status='expired',updated_at=clock_timestamp()
             WHERE tenant_id=:tenant AND status IN ('pending','approved') AND expires_at<=clock_timestamp()
@@ -175,7 +176,9 @@ async def approvals(admin: Admin, status: Status | None = None) -> list[Approval
         """),
             {"tenant": admin.tenant_id, "status": status},
         )
-        return [Approval.model_validate(dict(row)) for row in rows.mappings()]
+        results = [Approval.model_validate(dict(row)) for row in rows.mappings()]
+    hitl("expired", getattr(expired, "rowcount", 0))
+    return results
 
 
 @router.post("/hitl/{approval_id}/approve")
