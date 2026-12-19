@@ -1,0 +1,17 @@
+**
+!gateway/
+gateway/*
+!gateway/app/
+!gateway/app/**
+!gateway/pyproject.toml
+!gateway/uv.lock
+!mcp-sandbox/
+mcp-sandbox/*
+!mcp-sandbox/server.py
+**/.env*
+**/.git
+**/.venv
+**/__pycache__
+**/*.pyc
+**/.next
+**/node_modules

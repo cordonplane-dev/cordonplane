@@ -1,0 +1,52 @@
+# The private service needs paid compute. See docs/DEPLOYMENT.md for the
+# single-service free demo alternative before applying this Blueprint.
+services:
+  - type: pserv
+    name: cordonplane-sandbox
+    runtime: docker
+    plan: starter
+    dockerContext: ./mcp-sandbox
+    dockerfilePath: ./mcp-sandbox/Dockerfile
+    envVars:
+      - key: PORT
+        value: "8000"
+
+  - type: web
+    name: cordonplane-gateway
+    runtime: docker
+    plan: free
+    dockerContext: ./gateway
+    dockerfilePath: ./gateway/Dockerfile
+    healthCheckPath: /healthz
+    dockerCommand: >-
+      /bin/sh -ec 'export MCP_UPSTREAM="http://${SANDBOX_ADDRESS:?}";
+      export MCP_ALLOWLIST="[\"$MCP_UPSTREAM\"]";
+      exec uvicorn app.main:app --host 0.0.0.0 --port 8000'
+    envVars:
+      - key: SANDBOX_ADDRESS
+        fromService:
+          type: pserv
+          name: cordonplane-sandbox
+          property: hostport
+      - key: PORT
+        value: "8000"
+      - key: APP_ENV
+        value: production
+      - key: ALLOW_PRIVATE_UPSTREAMS
+        value: "true"
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_ADMIN_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: MASTER_ENCRYPTION_KEY
+        sync: false
+      - key: HMAC_SIGNING_SECRET
+        sync: false
+      - key: REDIS_KEY_PREFIX
+        value: "prod:"
+      - key: PII_SPACY_MODEL
+        value: en_core_web_sm
