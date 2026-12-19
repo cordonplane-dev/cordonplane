@@ -6,6 +6,8 @@ from typing import Any
 
 from app.audit.writer import AuditDecision, append_audit_event
 from app.budget.enforcer import Reservation
+from app.core.metrics import outcome
+from app.core.telemetry import span
 from app.llm.vault import Provider
 from app.middleware.auth import Principal
 
@@ -100,23 +102,25 @@ class Meter:
             decision = "upstream_error"
             raise
         finally:
-            await append_audit_event(
-                self.actor.tenant_id,
-                actor_id=self.actor.actor_id,
-                tool_name="llm_invoke",
-                decision=decision,
-                record_usage=True,
-                payload={
-                    "provider": self.provider,
-                    "model": self.model,
-                    "stream": self.stream,
-                    "input_tokens": inputs,
-                    "output_tokens": outputs,
-                    "estimated": estimated,
-                    "cost_usd": charge / 1_000_000,
-                    "redaction_counts": self.redactions,
-                    "latency_ms": int((time.monotonic() - self.started) * 1000),
-                    "reason": reason,
-                    "decision": decision,
-                },
-            )
+            outcome(decision, reason, self.redactions)
+            with span("audit_append"):
+                await append_audit_event(
+                    self.actor.tenant_id,
+                    actor_id=self.actor.actor_id,
+                    tool_name="llm_invoke",
+                    decision=decision,
+                    record_usage=True,
+                    payload={
+                        "provider": self.provider,
+                        "model": self.model,
+                        "stream": self.stream,
+                        "input_tokens": inputs,
+                        "output_tokens": outputs,
+                        "estimated": estimated,
+                        "cost_usd": charge / 1_000_000,
+                        "redaction_counts": self.redactions,
+                        "latency_ms": int((time.monotonic() - self.started) * 1000),
+                        "reason": reason,
+                        "decision": decision,
+                    },
+                )

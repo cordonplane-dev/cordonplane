@@ -11,6 +11,8 @@ from pydantic import BaseModel, Field, JsonValue, field_validator
 from app.audit.writer import AuditDecision, append_audit_event
 from app.budget.enforcer import reserve
 from app.core.config import get_settings
+from app.core.metrics import outcome as record_outcome
+from app.core.telemetry import span
 from app.hitl.schemas import ApprovalError
 from app.hitl.service import HITLGateService
 from app.middleware.auth import Principal
@@ -108,27 +110,31 @@ async def invoke_tool(
             effect="deny", reason="identity_mismatch", evaluated_count=0
         )
     else:
-        arguments, input_counts = await redactor.redact(context.arguments)
+        with span("pii_redact"):
+            arguments, input_counts = await redactor.redact(context.arguments)
         counts.update(input_counts)
-        rules = await fetch_enabled_policies(principal.tenant_id)
-        policy = evaluate_policies(
-            rules, context.model_copy(update={"arguments": arguments})
-        )
+        with span("policy_eval"):
+            rules = await fetch_enabled_policies(principal.tenant_id)
+            policy = evaluate_policies(
+                rules, context.model_copy(update={"arguments": arguments})
+            )
 
     async def audit(outcome: AuditDecision, reason: str) -> UUID:
-        event = await append_audit_event(
-            principal.tenant_id,
-            actor_id=principal.actor_id,
-            tool_name=body.tool_name,
-            decision=outcome,
-            payload={
-                "request_id": request.state.request_id,
-                "pii_redaction": dict(counts),
-                "estimated_cost_usd": context.estimated_cost_usd,
-                "policy": policy.model_dump(),
-                "reason": reason,
-            },
-        )
+        record_outcome(outcome, reason, counts)
+        with span("audit_append"):
+            event = await append_audit_event(
+                principal.tenant_id,
+                actor_id=principal.actor_id,
+                tool_name=body.tool_name,
+                decision=outcome,
+                payload={
+                    "request_id": request.state.request_id,
+                    "pii_redaction": dict(counts),
+                    "estimated_cost_usd": context.estimated_cost_usd,
+                    "policy": policy.model_dump(),
+                    "reason": reason,
+                },
+            )
         return UUID(str(event["id"]))
 
     async def deny(reason: str) -> JSONResponse:
@@ -157,13 +163,15 @@ async def invoke_tool(
     if not isinstance(arguments, dict):
         return await deny("invalid_arguments")
     try:
-        hold = await gate.check(context, policy)
+        with span("hitl_gate"):
+            hold = await gate.check(context, policy)
     except ApprovalError:
         # A failed replay can only initiate a fresh review, never authorize execution.
         if not isinstance(gate, HITLGateService) or gate.replay_id is None:
             return await deny("invalid_approval")
         gate.replay_id = None
-        hold = await gate.check(context, policy)
+        with span("hitl_gate"):
+            hold = await gate.check(context, policy)
         if hold is None:
             return await deny("invalid_approval")
     if hold is not None:
@@ -174,7 +182,8 @@ async def invoke_tool(
             approval_hold=hold,
         )
         return JSONResponse(pending.model_dump(mode="json"), status_code=202)
-    reservation = await reserve(body.tenant_id, body.estimated_cost_usd)
+    with span("budget_reserve"):
+        reservation = await reserve(body.tenant_id, body.estimated_cost_usd)
     if isinstance(reservation, str):
         return await deny(reservation)
     try:
@@ -188,7 +197,8 @@ async def invoke_tool(
         ):
             await reservation.refund()
         return denial
-    result, output_counts = await redactor.redact(output)
+    with span("pii_redact"):
+        result, output_counts = await redactor.redact(output)
     counts.update(output_counts)
     return InvokeResponse(
         audit_event_id=await audit("allow", policy.reason),

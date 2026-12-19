@@ -8,6 +8,7 @@ from pydantic import SecretStr
 
 from app.budget.enforcer import reserve
 from app.core.config import get_settings
+from app.core.telemetry import span, upstream_wait
 from app.llm import upstream
 from app.llm.billing import Meter, cost
 from app.llm.request import Completion, LLMContext, sanitize
@@ -35,7 +36,8 @@ async def invoke(provider: Provider, actor: Principal, body: Completion) -> Resp
     meter = Meter(actor, provider, body.model, body.stream)
     try:
         key = await credential(actor.tenant_id, provider)
-        meter.redactions = await sanitize(params, get_redactor())
+        with span("pii_redact"):
+            meter.redactions = await sanitize(params, get_redactor())
         # UTF-8 bytes bound text token count; include message framing overhead.
         meter.input_bound = (
             len(json.dumps(params, ensure_ascii=False).encode())
@@ -58,12 +60,14 @@ async def invoke(provider: Provider, actor: Principal, body: Completion) -> Resp
             estimated_tokens=meter.input_bound + cap,
             redaction_counts=meter.redactions,
         )
-        decision = evaluate_policies(
-            await fetch_enabled_policies(actor.tenant_id), context
-        )
+        with span("policy_eval"):
+            decision = evaluate_policies(
+                await fetch_enabled_policies(actor.tenant_id), context
+            )
         if decision.effect != "allow":
             raise HTTPException(403, decision.reason)
-        hold = await reserve(actor.tenant_id, maximum)
+        with span("budget_reserve"):
+            hold = await reserve(actor.tenant_id, maximum)
         if isinstance(hold, str):
             raise HTTPException(503 if hold == "budget_unavailable" else 429, hold)
         meter.reservation = hold
@@ -95,7 +99,8 @@ async def forward(meter: Meter, key: SecretStr, params: dict[str, Any]) -> Respo
             "POST", ORIGINS[meter.provider] + path, json=params, headers=headers
         )
         try:
-            response = await connection.send(outbound, stream=True)
+            with upstream_wait():
+                response = await connection.send(outbound, stream=True)
         finally:
             outbound.headers.pop("authorization", None)
             outbound.headers.pop("x-api-key", None)
@@ -111,7 +116,8 @@ async def forward(meter: Meter, key: SecretStr, params: dict[str, Any]) -> Respo
             relay = upstream.Relay(response, connection, meter, key)
             reason = "streaming"
             return relay
-        raw = await response.aread()
+        with upstream_wait():
+            raw = await response.aread()
         meter.received = len(raw)
         data = json.loads(raw)
         if (

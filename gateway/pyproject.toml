@@ -10,6 +10,8 @@ dependencies = [
     "en-core-web-sm",
     "fastapi[standard]",
     "httpx",
+    "opentelemetry-sdk",
+    "opentelemetry-exporter-otlp-proto-http",
     "mcp>=2.2.0,<3",
     "presidio-analyzer",
     "presidio-anonymizer",

@@ -3,6 +3,19 @@ info:
   title: CordonPlane Gateway
   version: 1.0.0
 paths:
+  /metrics:
+    get:
+      summary: Process-local Prometheus metrics
+      description: Requires the independent metrics bearer token when set. Disabled in production without one.
+      security: [{MetricsBearer: []}, {}]
+      responses:
+        '200':
+          description: Prometheus exposition format 0.0.4
+          content:
+            text/plain:
+              schema: {type: string}
+        '401': {description: Missing or invalid metrics token}
+        '404': {description: Metrics disabled}
   /healthz:
     get:
       operationId: health
@@ -790,6 +803,7 @@ paths:
         Streaming errors after headers use an SSE error event.
 components:
   securitySchemes:
+    MetricsBearer: {type: http, scheme: bearer}
     BearerAuth: {type: http, scheme: bearer}
     ApiKeyAuth: {type: apiKey, in: header, name: X-API-Key}
   schemas:
