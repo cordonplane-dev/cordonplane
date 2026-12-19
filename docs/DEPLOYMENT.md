@@ -36,6 +36,8 @@ Use the [template](../.env.example) for field names. Replace all development def
 
 In public-only mode the MCP transport checks the resolved IP and connects to the checked address. Private mode disables that address restriction. Limit egress separately. OpenAI and Anthropic use their own fixed origins and public-address checks. Configure provider credentials via the authenticated vault, never through the frontend build.
 
+Optional [external audit anchoring](RUNBOOK.md#publish-audit-checkpoints) is disabled by default. Use a persistent off-database volume or a separately protected object store. Container-local files disappear on replacement.
+
 ### Apply migrations before routing traffic
 
 Use a protected maintenance process with the repository checkout and locked gateway dependencies. Supply the complete production settings there, with the direct owner endpoint for `DATABASE_ADMIN_URL`. Confirm both endpoints refer to the intended production database. The gateway runtime image does not include the migration tree.
@@ -45,7 +47,7 @@ uv run --directory gateway --locked alembic upgrade head
 uv run --directory gateway --locked alembic current
 ```
 
-Confirm `0004_provider_vault (head)` at this revision and the five [forced RLS checks](RUNBOOK.md#configure-and-start-natively). Remove owner access from the runtime environment. The demo seed CLI is development-only. Provision tenant identities and policies through a reviewed administrative process before testing authenticated requests. There is no built-in production bootstrap account.
+Confirm `0005_audit_chain_anchors (head)` at this revision and the six [forced RLS checks](RUNBOOK.md#configure-and-start-natively). Remove owner access from the runtime environment. The demo seed CLI is development-only. Provision tenant identities and policies through a reviewed administrative process before testing authenticated requests. There is no built-in production bootstrap account.
 
 ## Path A — hosted demo
 

@@ -1,4 +1,5 @@
 .env
+.audit-anchors/
 .env.*
 !.env.example
 .venv/

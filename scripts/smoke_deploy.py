@@ -101,7 +101,11 @@ def main(
                 if admin and response.status_code == 200:
                     data = response.json()
                     if verify:
-                        if not isinstance(data, dict) or data.get("status") != "valid":
+                        if (
+                            not isinstance(data, dict)
+                            or data.get("status") != "valid"
+                            or data.get("verified", True) is not True
+                        ):
                             errors.append("audit verification failed")
                     elif not isinstance(data, list):
                         errors.append("invalid policy response")

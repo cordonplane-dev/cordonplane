@@ -239,9 +239,75 @@ paths:
       security:
       - BearerAuth: []
       - ApiKeyAuth: []
+  /v1/admin/audit/anchor:
+    post:
+      summary: Anchor Audit
+      operationId: anchor_audit_v1_admin_audit_anchor_post
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnchorRecord'
+        '409':
+          description: Anchoring disabled, empty or inconsistent chain
+        '401':
+          description: Authentication required.
+        '403':
+          description: Administrator role required.
+        '503':
+          description: Dependency unavailable.
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+  /v1/admin/audit/anchors:
+    get:
+      summary: Audit Anchors
+      operationId: audit_anchors_v1_admin_audit_anchors_get
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AnchorRecord'
+                title: Response Audit Anchors V1 Admin Audit Anchors Get
+        '422':
+          description: Invalid pagination.
+        '401':
+          description: Authentication required.
+        '403':
+          description: Administrator role required.
+        '503':
+          description: Dependency unavailable.
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
   /v1/admin/audit/verify:
     post:
       summary: Verify Audit
+      description: Check the internal chain and latest external checkpoint. Inspect verified and anchor_status even on HTTP 200. Storage failures leave the legacy internal status intact.
       operationId: verify_audit_v1_admin_audit_verify_post
       responses:
         '200':
@@ -1005,6 +1071,54 @@ components:
       additionalProperties: false
       type: object
       title: Review
+    AnchorRecord:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        tenant_id:
+          type: string
+          format: uuid
+          title: Tenant Id
+        anchored_seq:
+          type: integer
+          title: Anchored Seq
+        chain_head_hash:
+          type: string
+          title: Chain Head Hash
+        checkpoint_signature:
+          type: string
+          title: Checkpoint Signature
+        storage_backend:
+          type: string
+          enum:
+          - local_file
+          - s3_compatible
+          title: Storage Backend
+        external_ref:
+          type: string
+          title: External Ref
+        status:
+          type: string
+          const: published
+          title: Status
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+      type: object
+      required:
+      - id
+      - tenant_id
+      - anchored_seq
+      - chain_head_hash
+      - checkpoint_signature
+      - storage_backend
+      - external_ref
+      - status
+      - created_at
+      title: AnchorRecord
     Verification:
       properties:
         status:
@@ -1019,11 +1133,33 @@ components:
         event_count:
           type: integer
           title: Event Count
+        verified:
+          type: boolean
+          title: Verified
+        anchor_status:
+          type: string
+          enum:
+          - verified
+          - not_anchored
+          - tail_truncated
+          - mismatch
+          - sink_unavailable
+          title: Anchor Status
+        tail_truncation_detected:
+          type: boolean
+          title: Tail Truncation Detected
+        anchor_mismatch:
+          type: boolean
+          title: Anchor Mismatch
       type: object
       required:
       - status
       - chain_head_hash
       - event_count
+      - verified
+      - anchor_status
+      - tail_truncation_detected
+      - anchor_mismatch
       title: Verification
     JsonValue: {}
     ProviderInput:
