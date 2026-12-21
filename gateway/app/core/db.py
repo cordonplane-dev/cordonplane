@@ -30,3 +30,7 @@ async def tenant_session(
             {"tenant_id": str(tenant_id)},
         )
         yield session
+        callbacks = session.info.pop("after_commit", [])
+    # Exiting begin() commits and releases transaction locks. Rollbacks skip this.
+    for callback in callbacks:
+        callback()

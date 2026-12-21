@@ -801,6 +801,305 @@ paths:
       - ApiKeyAuth: []
       description: Use a tenant gateway key. The gateway injects provider credentials and the Anthropic version.
         Streaming errors after headers use an SSE error event.
+  /v1/admin/siem:
+    get:
+      tags:
+      - Administration
+      summary: Sinks
+      operationId: sinks_v1_admin_siem_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/SinkView'
+                type: array
+                title: Response Sinks V1 Admin Siem Get
+        '401':
+          description: Missing or invalid key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '403':
+          description: Administrator required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '422':
+          description: Invalid input or blocked endpoint
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+    post:
+      tags:
+      - Administration
+      summary: Create Sink
+      operationId: create_sink_v1_admin_siem_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SinkCreate'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SinkView'
+        '422':
+          description: Invalid input or blocked endpoint
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '401':
+          description: Missing or invalid key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '403':
+          description: Administrator required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      description: Public HTTPS only. Use a credential-free endpoint. Automatic delivery is best effort after
+        commit, with two retries for transient failures. Verify X-CordonPlane-Signature as sha256= followed
+        by lowercase hex HMAC-SHA256 over X-CordonPlane-Timestamp (Unix seconds), a period and the exact request
+        body. Check freshness and deduplicate by event ID. Events use ExportEvent.
+  /v1/admin/siem/{id}:
+    patch:
+      tags:
+      - Administration
+      summary: Change Sink
+      operationId: change_sink_v1_admin_siem__id__patch
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SinkPatch'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SinkView'
+        '422':
+          description: Invalid input or blocked endpoint
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '401':
+          description: Missing or invalid key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '403':
+          description: Administrator required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '404':
+          description: Unknown sink
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+    delete:
+      tags:
+      - Administration
+      summary: Delete Sink
+      operationId: delete_sink_v1_admin_siem__id__delete
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Invalid input or blocked endpoint
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '401':
+          description: Missing or invalid key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '403':
+          description: Administrator required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '404':
+          description: Unknown sink
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+  /v1/admin/siem/{id}/test:
+    post:
+      tags:
+      - Administration
+      summary: Test Sink
+      description: Send a synthetic siem.test event even when automatic delivery is paused. Uses the same
+        signature as audit events.
+      operationId: test_sink_v1_admin_siem__id__test_post
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Delivery'
+        '422':
+          description: Invalid input or blocked endpoint
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '401':
+          description: Missing or invalid key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '403':
+          description: Administrator required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '404':
+          description: Unknown sink
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+  /v1/admin/audit/export:
+    get:
+      tags:
+      - Administration
+      summary: Export Audit
+      operationId: export_audit_v1_admin_audit_export_get
+      parameters:
+      - name: format
+        in: query
+        required: false
+        schema:
+          const: ndjson
+          type: string
+          default: ndjson
+          title: Format
+      - name: from_seq
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          default: 1
+          title: From Seq
+      - name: to_seq
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 1
+          default: 9223372036854775807
+          title: To Seq
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 10000
+          minimum: 1
+          default: 1000
+          title: Limit
+      responses:
+        '200':
+          description: Ascending, inclusive NDJSON. Free-form fields omitted.
+          content:
+            application/x-ndjson:
+              schema:
+                type: string
+              x-line-schema:
+                $ref: '#/components/schemas/ExportEvent'
+        '422':
+          description: Invalid input or blocked endpoint
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '401':
+          description: Missing or invalid key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '403':
+          description: Administrator required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
 components:
   securitySchemes:
     MetricsBearer: {type: http, scheme: bearer}
@@ -1435,3 +1734,184 @@ components:
               type: integer
             output_tokens:
               type: integer
+    Delivery:
+      properties:
+        status:
+          type: string
+          enum:
+          - delivered
+          - failed
+          - timeout
+          title: Status
+        http_code:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Http Code
+      type: object
+      required:
+      - status
+      - http_code
+      title: Delivery
+    SinkView:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        name:
+          type: string
+          title: Name
+        endpoint_url:
+          type: string
+          title: Endpoint Url
+        secret_last4:
+          type: string
+          title: Secret Last4
+        is_active:
+          type: boolean
+          title: Is Active
+        last_delivery_status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Delivery Status
+        last_delivery_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Delivery At
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+      type: object
+      required:
+      - id
+      - name
+      - endpoint_url
+      - secret_last4
+      - is_active
+      - last_delivery_status
+      - last_delivery_at
+      - created_at
+      - updated_at
+      title: SinkView
+    SinkCreate:
+      properties:
+        name:
+          type: string
+          maxLength: 80
+          minLength: 1
+          pattern: ^[A-Za-z0-9][A-Za-z0-9 _.-]*$
+          title: Name
+        endpoint_url:
+          type: string
+          maxLength: 2048
+          title: Endpoint Url
+        signing_secret:
+          type: string
+          maxLength: 1024
+          minLength: 12
+          format: password
+          title: Signing Secret
+          writeOnly: true
+        is_active:
+          type: boolean
+          title: Is Active
+          default: true
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - endpoint_url
+      - signing_secret
+      title: SinkCreate
+    SinkPatch:
+      properties:
+        name:
+          anyOf:
+          - type: string
+            maxLength: 80
+            minLength: 1
+            pattern: ^[A-Za-z0-9][A-Za-z0-9 _.-]*$
+          - type: 'null'
+          title: Name
+        endpoint_url:
+          anyOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
+          title: Endpoint Url
+        signing_secret:
+          anyOf:
+          - type: string
+            maxLength: 1024
+            minLength: 12
+            format: password
+            writeOnly: true
+          - type: 'null'
+          title: Signing Secret
+        is_active:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Is Active
+      additionalProperties: false
+      type: object
+      title: SinkPatch
+    ExportEvent:
+      properties:
+        id:
+          format: uuid
+          title: Id
+          type: string
+        tenant_id:
+          format: uuid
+          title: Tenant Id
+          type: string
+        seq:
+          title: Seq
+          type: integer
+        created_at:
+          format: date-time
+          title: Created At
+          type: string
+        decision:
+          enum:
+          - allow
+          - deny
+          - hitl_hold
+          - hitl_approve
+          - hitl_reject
+          - upstream_error
+          title: Decision
+          type: string
+        payload_sha256:
+          pattern: ^[a-f0-9]{64}$
+          title: Payload Sha256
+          type: string
+        event_hash:
+          pattern: ^[a-f0-9]{64}$
+          title: Event Hash
+          type: string
+        prev_hash:
+          pattern: ^[a-f0-9]{64}$
+          title: Prev Hash
+          type: string
+      required:
+      - id
+      - tenant_id
+      - seq
+      - created_at
+      - decision
+      - payload_sha256
+      - event_hash
+      - prev_hash
+      title: ExportEvent
+      type: object

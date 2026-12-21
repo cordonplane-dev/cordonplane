@@ -15,6 +15,7 @@ import {
   type Verification,
   messageFor,
 } from "../../lib/api";
+import { SiemPanel } from "./siem-panel";
 import { useConsole } from "../console";
 import { AdminPrompt, Digest, useRows } from "../admin-data";
 
@@ -89,7 +90,29 @@ function Audit({ admin }: { admin: Admin }) {
   const anchors = useRows(loadLatest);
   const latest = anchors.rows?.[0];
   const [anchoring, setAnchoring] = useState(false);
-  const busy = verifying || anchoring;
+  const [exporting, setExporting] = useState(false);
+  const busy = verifying || anchoring || exporting;
+  const rows = list.rows?.slice(0, pageSize);
+
+  async function download() {
+    if (!rows?.length) return;
+    const from = rows[rows.length - 1].seq;
+    const to = rows[0].seq;
+    setExporting(true);
+    setError("");
+    try {
+      const blob = await admin.exportAudit(from, to, rows.length);
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = "audit-" + from + "-" + to + ".ndjson";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch (err) {
+      setError(messageFor(err));
+    } finally {
+      setExporting(false);
+    }
+  }
 
   async function anchor() {
     setAnchoring(true);
@@ -143,6 +166,9 @@ function Audit({ admin }: { admin: Admin }) {
           >
             <RefreshCw size={16} />
           </button>
+          <button title="Download the visible sequence range" disabled={busy || !rows?.length} onClick={download}>
+            {exporting ? "Exporting..." : "Export NDJSON"}
+          </button>
           <button disabled={busy} onClick={anchor}>
             {anchoring ? "Anchoring…" : "Anchor Chain Head"}
           </button>
@@ -152,6 +178,7 @@ function Audit({ admin }: { admin: Admin }) {
           </button>
         </div>
       </div>
+      <SiemPanel admin={admin} />
       <div className="panel p-4 mb-4" aria-live="polite">
         <h2>Latest recorded checkpoint</h2>
         {anchors.loading ? "Loading…" : anchors.error ? (
