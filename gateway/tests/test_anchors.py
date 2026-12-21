@@ -193,6 +193,19 @@ async def test_object_store(lock):
         await sink.read_latest_checkpoint(TENANT)
 
 
+@pytest.mark.parametrize(
+    "extra", ["<!DOCTYPE ListBucketResult>", "<x>" * 17 + "</x>" * 17, "<x/>" * 257]
+)
+async def test_unsafe_listing_rejected(extra):
+    cfg = object_settings(audit_anchor_s3_endpoint="https://objects.example")
+    listing = "<ListBucketResult><KeyCount>0</KeyCount>" + extra + "</ListBucketResult>"
+    if extra.startswith("<!"):
+        listing = extra + "<ListBucketResult><KeyCount>0</KeyCount></ListBucketResult>"
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, text=listing))
+    with pytest.raises(SinkUnavailable):
+        await S3Sink(cfg, transport=transport).read_latest_checkpoint(TENANT)
+
+
 async def test_storage_redirect_blocked():
     cfg = object_settings(audit_anchor_s3_endpoint="https://objects.example")
     requests = []

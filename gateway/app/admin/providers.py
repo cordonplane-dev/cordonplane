@@ -66,11 +66,6 @@ class ProviderView(BaseModel):
     updated_at: datetime
 
 
-PUBLIC = (
-    "id,provider,key_label,key_last4,upstream_base_url,is_active,created_at,updated_at"
-)
-
-
 async def audited(
     session: AsyncSession, admin: Principal, row: ProviderView, action: str
 ) -> ProviderView:
@@ -95,7 +90,7 @@ async def providers(admin: Admin) -> list[ProviderView]:
     async with tenant_session(admin.tenant_id) as session:
         rows = await session.execute(
             text(
-                f"SELECT {PUBLIC} FROM tenant_provider_credentials WHERE tenant_id=:tenant ORDER BY provider"
+                "SELECT id,provider,key_label,key_last4,upstream_base_url,is_active,created_at,updated_at FROM tenant_provider_credentials WHERE tenant_id=:tenant ORDER BY provider"
             ),
             {"tenant": admin.tenant_id},
         )
@@ -108,7 +103,7 @@ async def configure(admin: Admin, body: ProviderInput) -> ProviderView:
     identity = uuid4()
     async with tenant_session(tenant) as session:
         rows = await session.execute(
-            text(f"""
+            text("""
             INSERT INTO tenant_provider_credentials
             (id,tenant_id,provider,key_label,encrypted_api_key,key_nonce_or_version,key_last4,upstream_base_url)
             VALUES (:id,:tenant,:provider,:label,:sealed,1,:suffix,:origin)
@@ -116,7 +111,7 @@ async def configure(admin: Admin, body: ProviderInput) -> ProviderView:
                 key_label=excluded.key_label, encrypted_api_key=excluded.encrypted_api_key,
                 key_nonce_or_version=1,key_last4=excluded.key_last4,
                 upstream_base_url=excluded.upstream_base_url,updated_at=CURRENT_TIMESTAMP
-            RETURNING {PUBLIC}
+            RETURNING id,provider,key_label,key_last4,upstream_base_url,is_active,created_at,updated_at
         """),
             {
                 "tenant": tenant,
@@ -153,11 +148,11 @@ async def change(id: UUID, admin: Admin, body: ProviderPatch) -> ProviderView:
             suffix=body.api_key.get_secret_value()[-4:] if body.api_key else None,
         )
         result = await session.execute(
-            text(f"""
+            text("""
             UPDATE tenant_provider_credentials SET
                 encrypted_api_key=COALESCE(:sealed,encrypted_api_key),
                 key_last4=COALESCE(:suffix,key_last4),is_active=COALESCE(:active,is_active),
-                updated_at=CURRENT_TIMESTAMP WHERE id=:id AND tenant_id=:tenant RETURNING {PUBLIC}
+                updated_at=CURRENT_TIMESTAMP WHERE id=:id AND tenant_id=:tenant RETURNING id,provider,key_label,key_last4,upstream_base_url,is_active,created_at,updated_at
         """),
             params,
         )
@@ -171,8 +166,8 @@ async def change(id: UUID, admin: Admin, body: ProviderPatch) -> ProviderView:
 async def remove(id: UUID, admin: Admin) -> None:
     async with tenant_session(admin.tenant_id) as session:
         rows = await session.execute(
-            text(f"""
-            DELETE FROM tenant_provider_credentials WHERE id=:id AND tenant_id=:tenant RETURNING {PUBLIC}
+            text("""
+            DELETE FROM tenant_provider_credentials WHERE id=:id AND tenant_id=:tenant RETURNING id,provider,key_label,key_last4,upstream_base_url,is_active,created_at,updated_at
         """),
             {"id": id, "tenant": admin.tenant_id},
         )

@@ -18,7 +18,6 @@ from app.llm.vault import seal_bound
 from app.policy.schemas import StrictModel
 
 router = APIRouter(prefix="/v1/admin", tags=["Administration"])
-PUBLIC = "id,name,endpoint_url,secret_last4,is_active,last_delivery_status,last_delivery_at,created_at,updated_at"
 Name = Annotated[
     str, Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9][A-Za-z0-9 _.-]*$")
 ]
@@ -89,7 +88,7 @@ async def sinks(admin: Admin) -> list[SinkView]:
     async with tenant_session(admin.tenant_id) as session:
         rows = await session.execute(
             text(
-                f"SELECT {PUBLIC} FROM tenant_siem_sinks WHERE tenant_id=:tenant ORDER BY created_at,id"
+                "SELECT id,name,endpoint_url,secret_last4,is_active,last_delivery_status,last_delivery_at,created_at,updated_at FROM tenant_siem_sinks WHERE tenant_id=:tenant ORDER BY created_at,id"
             ),
             {"tenant": admin.tenant_id},
         )
@@ -101,9 +100,9 @@ async def create_sink(admin: Admin, body: SinkCreate) -> SinkView:
     params = await values(body, admin.tenant_id, uuid4())
     async with tenant_session(admin.tenant_id) as session:
         rows = await session.execute(
-            text(f"""
+            text("""
           INSERT INTO tenant_siem_sinks (id,tenant_id,name,endpoint_url,encrypted_signing_secret,secret_last4,is_active)
-          VALUES (:id,:tenant,:name,:url,:sealed,:suffix,:active) RETURNING {PUBLIC}
+          VALUES (:id,:tenant,:name,:url,:sealed,:suffix,:active) RETURNING id,name,endpoint_url,secret_last4,is_active,last_delivery_status,last_delivery_at,created_at,updated_at
         """),
             params,
         )
@@ -117,11 +116,11 @@ async def change_sink(admin: Admin, id: UUID, body: SinkPatch) -> SinkView:
     params = await values(body, admin.tenant_id, id)
     async with tenant_session(admin.tenant_id) as session:
         rows = await session.execute(
-            text(f"""
+            text("""
           UPDATE tenant_siem_sinks SET name=COALESCE(:name,name),endpoint_url=COALESCE(:url,endpoint_url),
             is_active=COALESCE(:active,is_active),encrypted_signing_secret=COALESCE(:sealed,encrypted_signing_secret),
             secret_last4=COALESCE(:suffix,secret_last4),updated_at=CURRENT_TIMESTAMP
-          WHERE tenant_id=:tenant AND id=:id RETURNING {PUBLIC}
+          WHERE tenant_id=:tenant AND id=:id RETURNING id,name,endpoint_url,secret_last4,is_active,last_delivery_status,last_delivery_at,created_at,updated_at
         """),
             params,
         )
