@@ -6,11 +6,14 @@ import hashlib
 import hmac
 import re
 from datetime import UTC, datetime, timedelta
+from io import StringIO
 from urllib.parse import quote
 from uuid import UUID
 from xml.etree import ElementTree
 
 import httpx
+from defusedxml import ElementTree as safe_xml  # type: ignore[import-untyped]
+from defusedxml.common import DefusedXmlException  # type: ignore[import-untyped]
 
 from app.audit.anchors import (
     AnchorMismatch,
@@ -21,6 +24,35 @@ from app.audit.anchors import (
 )
 from app.core.config import Settings
 from app.core.public_http import PublicAddressTransport
+
+
+def parse_listing(data: bytes) -> ElementTree.Element:
+    """Allow only bounded UTF-8 XML without DTDs or entity declarations."""
+    xml = data.decode("utf-8")
+    if "<!" in xml or "\0" in xml:
+        raise SinkUnavailable
+    # A max-keys=1 listing needs only a shallow result, contents and key.
+    depth = count = 0
+    root = None
+    for kind, node in safe_xml.iterparse(
+        StringIO(xml),
+        events=("start", "end"),
+        forbid_dtd=True,
+        forbid_entities=True,
+        forbid_external=True,
+    ):
+        if kind == "start":
+            if root is None:
+                root = node
+            count += 1
+            depth += 1
+            if depth > 16 or count > 256:
+                raise SinkUnavailable
+        else:
+            depth -= 1
+    if root is None or depth:
+        raise SinkUnavailable
+    return root
 
 
 class S3Sink(AnchorSink):
@@ -121,11 +153,7 @@ class S3Sink(AnchorSink):
             "GET", "?list-type=2&max-keys=1&prefix=" + quote(folder, safe="")
         )
         try:
-            # Reject DTDs and entities before parsing the bounded UTF-8 listing.
-            xml = data.decode("utf-8")
-            if "<!" in xml or "\0" in xml:
-                raise SinkUnavailable
-            root = ElementTree.fromstring(xml)
+            root = parse_listing(data)
             if root.tag.split("}")[-1] != "ListBucketResult":
                 raise SinkUnavailable
             keys = root.findall("{*}Contents/{*}Key")
@@ -142,5 +170,5 @@ class S3Sink(AnchorSink):
             ):
                 raise AnchorMismatch
             return self.decode(tenant_id, ref, await self._request("GET", "/" + ref))
-        except (ElementTree.ParseError, UnicodeError) as exc:
+        except (DefusedXmlException, ElementTree.ParseError, UnicodeError) as exc:
             raise SinkUnavailable from exc

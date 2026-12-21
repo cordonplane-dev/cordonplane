@@ -1,0 +1,83 @@
+name: Security CI
+
+"on":
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select scanner for organization and fork runs
+        id: license
+        env:
+          LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+        run: |
+          if [[ -n "$LICENSE" ]]; then echo "available=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: gitleaks/gitleaks-action@dcedce43c6f43de0b836d1fe38946645c9c638dc # v2
+        if: steps.license.outputs.available == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+          GITLEAKS_ENABLE_COMMENTS: "false"
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+      - name: Scan full history with the standalone CLI when the action license is unavailable
+        if: steps.license.outputs.available != 'true'
+        run: |
+          curl -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.28.0/gitleaks_8.28.0_linux_x64.tar.gz -o "$RUNNER_TEMP/gitleaks.tgz"
+          echo "a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git --redact --log-opts="--all" .
+
+  python-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12.12"
+      - name: Scan gateway code
+        run: uvx --from bandit==1.9.4 bandit -r gateway/app -ll
+      - name: Audit locked runtime versions without installing application packages
+        run: |
+          uv export --directory gateway --locked --no-dev --no-emit-project --format pylock.toml > "$RUNNER_TEMP/pylock.toml"
+          # Include the direct spaCy wheel by its locked name and version.
+          uv run --no-project --python 3.12.12 python - "$RUNNER_TEMP" <<'PY'
+          import sys, tomllib
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          packages = tomllib.loads((root / "pylock.toml").read_text())["packages"]
+          pins = sorted({p["name"] + "==" + p["version"] for p in packages})
+          if not pins:
+              raise SystemExit("No locked packages")
+          (root / "requirements.txt").write_text("\n".join(pins) + "\n")
+          PY
+          uvx --from pip-audit==2.10.1 pip-audit --disable-pip --no-deps --vulnerability-service osv -r "$RUNNER_TEMP/requirements.txt"
+
+  frontend-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+      - run: npm audit --omit=dev --audit-level=high
+        working-directory: web
