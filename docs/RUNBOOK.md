@@ -28,7 +28,7 @@ GRANT USAGE ON SCHEMA public TO cordon_app;
 
 1. Use Python 3.12, uv, Node.js 24 and npm. Follow [quickstart step 1](../README.md#native-quickstart) for dependency setup and the non-overwriting copy of `.env.example`. Edit only the private root `.env`. Keep it outside file sharing and source control. Environment variables can override file values.
 2. Fill the connection fields above. Generate two independent, cryptographically random 32-byte values in a secret manager and encode each as URL-safe Base64. Assign them to `HMAC_SIGNING_SECRET` and `MASTER_ENCRYPTION_KEY`. Replace every placeholder before starting. Keep `APP_ENV=development` for the demo and `PII_SPACY_MODEL=en_core_web_sm` for the locked English model.
-3. Check the [settings](../gateway/app/core/config.py). Defaults allow 60 reservations per minute and $100 estimated daily spend per tenant. Permitted webhooks and estimates strictly above $10 require review. Approval lifetime defaults to 15 minutes. Use JSON arrays for `MCP_ALLOWLIST` and `CORS_ALLOWED_ORIGINS`. Match `MCP_UPSTREAM` exactly to an allowed origin. The default console origin is `http://localhost:3000`.
+3. Check the [settings](../gateway/app/core/config.py). Defaults allow 60 reservations per minute and $100 estimated daily spend per tenant. Permitted MCP webhook calls and tool estimates strictly above $10 require review. Approval lifetime defaults to 15 minutes. Use JSON arrays for `MCP_ALLOWLIST` and `CORS_ALLOWED_ORIGINS`. Match `MCP_UPSTREAM` exactly to an allowed origin. The default console origin is `http://localhost:3000`.
 4. Confirm the owner endpoint belongs to the intended development branch. Apply the migration chain and check the revision.
 
 ```sh
@@ -36,13 +36,13 @@ uv run --directory gateway --locked alembic upgrade head
 uv run --directory gateway --locked alembic current
 ```
 
-Expect `0005_audit_chain_anchors` at this revision. As the owner, inspect the table flags and verify that the six protected tables each show both flags true.
+Expect `0006_siem_sinks` at this revision. As the owner, inspect the table flags and verify that the seven protected tables each show both flags true.
 
 ```sql
 SELECT relname, relrowsecurity, relforcerowsecurity
 FROM pg_class
 WHERE relnamespace = 'public'::regnamespace
-  AND relname IN ('policies', 'audit_events', 'tenant_api_keys', 'hitl_approvals', 'tenant_provider_credentials', 'audit_chain_anchors')
+  AND relname IN ('policies', 'audit_events', 'tenant_api_keys', 'hitl_approvals', 'tenant_provider_credentials', 'audit_chain_anchors', 'tenant_siem_sinks')
 ORDER BY relname;
 ```
 
@@ -56,6 +56,23 @@ The CLI uses the owner URL and requires `APP_ENV=development`. It cannot verify 
 
 6. Start the [three native processes](../README.md#native-quickstart) in separate terminals. The sandbox listens on 8000 and the gateway on 8001. The web app defaults to the gateway on 8001. For another gateway address, set `NEXT_PUBLIC_GATEWAY_URL` in the ignored `web/.env.local` per the [web template](../web/.env.example) and restart development or rebuild production. Browser-visible settings must contain no secrets.
 7. Check [liveness](http://127.0.0.1:8001/healthz) and [readiness](http://127.0.0.1:8001/readyz). Expect HTTP 200 and both readiness fields `ok`. A 503 with `database` or `redis` marked `unavailable` calls for checking that endpoint, TLS settings and credentials. Readiness probes a database query and Redis ping. Verify migrations and sandbox reachability with the [profile and audit requests](../README.md#invoke-and-verify-with-curl).
+
+## Migrate isolated branches
+
+Run this procedure separately for dev-a and dev-b, using the same reviewed Git revision and a separate shell or secret profile for each branch. Migrating one Neon branch leaves the other unchanged.
+
+1. Record the branch and restore point. Check for environment overrides of the private file without displaying their values. Match the restricted pooled URL and direct owner URL to the same database. Confirm the Redis prefix and checkpoint directory or bucket belong to this branch.
+2. Stop competing migration jobs. Inspect the local head and database revision. For a new empty database, `current` can return no revision.
+
+```sh
+uv run --directory gateway --locked alembic heads
+uv run --directory gateway --locked alembic current
+uv run --directory gateway --locked alembic history
+```
+
+3. Expect a single local head, `0006_siem_sinks`. Stop on an unknown database revision or multiple heads. For a known ancestor, review the pending [migration files](../gateway/alembic/versions/), then run `uv run --directory gateway --locked alembic upgrade head` once. A database at `0005_audit_chain_anchors` needs the SIEM table.
+4. Repeat `current` and the seven-table check above. Confirm the restricted role still has no bypass privilege. Remove owner access from serving processes, restart with branch-specific settings and check readiness and authenticated audit access. Record the revision before switching profiles.
+5. If migration fails, pause the rollout and preserve the error without connection details. Check grants and the actual revision before retrying. Never stamp an unverified schema or downgrade to recover credentials. Restore a known-good copy if necessary.
 
 ## Exercise a review
 
@@ -72,7 +89,7 @@ Connect the `demo-admin` Admin key to the console. Enter the `demo` Agent key, t
 
 ### HMAC_SIGNING_SECRET
 
-The same secret drives [API key lookup](../gateway/app/middleware/auth.py) and [audit HMACs](../gateway/app/audit/writer.py). Replacing it in place makes existing API keys unresolvable and historical events fail verification with the new secret. The application has no key IDs, multi-key verifier or online rotation command.
+The same secret drives [API key lookup](../gateway/app/middleware/auth.py), [audit HMACs](../gateway/app/audit/writer.py) and [checkpoint signatures](../gateway/app/audit/anchors.py). Replacing it in place makes existing API keys unresolvable and historical events fail verification with the new secret. The application has no key IDs, multi-key verifier or online rotation command.
 
 - **Disposable development branch.** Archive the old branch and its verification material under separate restricted access. Prepare a fresh empty database, isolated Redis namespace and new signing secret. Migrate and seed, redistribute new credentials privately, verify invocation and audit status, then retire old access. Keep the histories separate.
 - **History must survive.** Pause the cutover until an approved migration supports old and new verification keys and replacement API credentials. Rehearse recovery on a copy. Never rewrite existing hashes to make verification green. If a key was exposed, restrict access immediately and treat evidence signed during the exposure as suspect.
@@ -80,7 +97,7 @@ The same secret drives [API key lookup](../gateway/app/middleware/auth.py) and [
 
 ### MASTER_ENCRYPTION_KEY
 
-The [provider vault](../gateway/app/llm/vault.py) uses this key to wrap per-credential encryption keys. Replacing it alone makes existing envelopes unreadable. Before rotation, inventory credentials and backups, pause writes and rehearse a controlled rewrap or re-provisioning of provider credentials on a copy. There is no automatic rewrap command. Verify provider access before retiring the old key and preserve the matching key version for protected backups. See the [deployment checklist](DEPLOYMENT.md).
+The [provider vault](../gateway/app/llm/vault.py) uses this key to wrap data keys for provider credentials and SIEM signing secrets. Replacing it alone makes existing envelopes unreadable. Before rotation, inventory credentials and backups, pause writes and rehearse a controlled rewrap or re-provisioning of both kinds of credentials on a copy. There is no automatic rewrap command. Verify provider access and receiver signatures before retiring the old key and preserve the matching key version for protected backups. See the [deployment checklist](DEPLOYMENT.md).
 
 ## Publish audit checkpoints
 
@@ -110,6 +127,13 @@ Only enable this mode after reviewing storage and request costs. Tests use mocks
 
 Use path-style SigV4 and a general-purpose bucket supporting lexicographic [ListObjectsV2](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html). Inverted sequence names put the newest checkpoint first. For buckets with [Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html), pair `AUDIT_ANCHOR_S3_LOCK_MODE=GOVERNANCE` or `COMPLIANCE` with positive `AUDIT_ANCHOR_S3_RETENTION_DAYS`. Confirm retention policy before enabling irreversible locks. Leave mode `none` and days zero for providers without these headers. Review [R2 compatibility](https://developers.cloudflare.com/r2/api/s3/api/) separately. When moving stores, copy and validate existing evidence before switching all processes. Do not disable verification to hide an outage.
 
+### Recover external evidence
+
+1. On `sink_unavailable`, preserve the latest known receipt, external object versions and database snapshot. Check the selected backend, directory mount or bucket, tenant prefix, read/list permissions, DNS and TLS. An older external sequence than the newest stored receipt also blocks verification.
+2. On `mismatch` or `tail_truncated`, follow the [incident procedure](#respond-to-a-verification-alert) before making changes. Stop scheduled publication. Do not regenerate missing evidence from a suspect database.
+3. Restore independently trusted object versions into an isolated copy of the store. Preserve the original names and bytes. Use the matching signing key and tenant history. Compare the checkpoint hash at its **anchored sequence**, even if newer events exist. If the database is behind, reconcile a verified database backup and downstream actions before resuming writes.
+4. Require `verified=true` and `anchor_status=verified` with the recovered store enabled. Reconcile missing receipts against external objects. Publication signs the current head, so a later publication cannot recreate proof of an earlier missing tail. If the evidence is irrecoverable, record the gap and obtain incident-owner approval before establishing a new baseline.
+
 ## Respond to a verification alert
 
 1. **Classify.** With the tenant Admin key, repeat `POST /v1/admin/audit/verify` using the [curl example](../README.md#invoke-and-verify-with-curl). Distinguish a 401, 403 or 503 from a successful HTTP response with `status=tampered`. Capture UTC time, tenant ID, request ID, revision, status, event count and reported head. Treat the reported head as untrusted.
@@ -117,6 +141,32 @@ Use path-style SigV4 and a general-purpose bucket supporting lexicographic [List
 3. **Compare.** Confirm the branch, tenant and signing-secret version. Inspect `GET /v1/admin/audit?limit=50&offset=0` and subsequent pages in newest-first order. On a protected copy, verify events in ascending sequence with the appropriate trusted key. Locate the first missing sequence, wrong predecessor or invalid digest. Check for restores and privileged changes.
 4. **Check for rollback.** Compare any separately stored trusted hash at its original sequence. A shorter chain or different hash at that sequence needs investigation even when the endpoint reports `valid`. An empty chain returns count zero and a zero genesis hash. Without an external checkpoint, document the uncertainty about missing tail events. See the [threat model](SECURITY.md).
 5. **Recover.** Keep original evidence intact. Validate a known-good recovery copy against independent records, reconcile later tool actions and approvals, and resolve credential exposure. Resume only after the incident owner approves a verified recovery. Repeat verification and preserve a fresh external checkpoint. Configure alerting and job scheduling outside the gateway.
+
+## Operate SIEM webhooks
+
+Open **Audit Log > SIEM Webhooks** or use the [admin routes](../gateway/app/admin/siem.py). Store a separate signing secret per destination. Use a public HTTPS endpoint with no embedded credentials, query or fragment. The admin view exposes the URL and last four secret characters. Keep secrets out of the URL and name.
+
+1. Register a sink with `POST /v1/admin/siem`. The API accepts `is_active=false` to stage a receiver. The console creates active sinks. **Send Test Event** posts a real signed synthetic event even while paused. Obtain receiver approval before using it.
+2. At the receiver, read the original body bytes. Sign the ASCII value of `X-CordonPlane-Timestamp` (Unix seconds), a literal period and those bytes using HMAC-SHA256 with the webhook secret. Compare `sha256=` plus lowercase hex against `X-CordonPlane-Signature` in constant time. Enforce a local freshness window and deduplicate by event ID. Re-serializing JSON can invalidate a signature.
+3. Check `GET /v1/admin/siem` for `last_delivery_at` and `last_delivery_status`. A successful admin test request can report a failed downstream delivery. Check `http_code` in the test result. A null code means no HTTP status was available.
+
+| Symptom | Next check |
+| --- | --- |
+| HTTP 422 while configuring | Check name, secret format and URL. All resolved addresses must be public. Check for private DNS answers and blocked metadata addresses. |
+| `failed` | Check the exact destination, certificate, receiver logs, signature and clock. Redirects are never followed. Confirm the master key can unwrap this sink. |
+| `timeout` | Each outbound HTTP attempt has a two-second deadline. Acknowledge promptly after durable receipt. Transport errors, timeouts, HTTP 408, 429 and server errors can trigger two retries with 100 and 200 ms backoff. |
+| Missing or stale events | Check active status, gateway restarts and queue warnings. Look for delayed or reordered events before declaring a gap. The status field records only the latest delivery result per sink. |
+
+For rotation, coordinate receiver acceptance of both secrets during cutover, PATCH the sink with a new `signing_secret`, verify a signed test and retire the previous secret. The gateway stores one current secret per sink. Pause automatic forwarding with `is_active=false` when needed. Already running deliveries can finish.
+
+**Backfill gaps.** Compare receiver sequences with `GET /v1/admin/audit`. Download the visible range with **Export NDJSON**, or request `GET /v1/admin/audit/export?format=ndjson&from_seq=1&to_seq=1000&limit=1000` using a tenant admin key. Bounds are inclusive. The default limit is 1,000 and the maximum is 10,000. Advance from the last sequence plus one. Validate ordering and use a trusted receiver import process. The download contains selected metadata without webhook headers. No automatic replay job exists.
+
+## Configure metrics and tracing
+
+- Use `LOG_FORMAT=json` and `LOG_LEVEL=INFO` for correlated access logs. Match the returned `X-Request-ID` to the log entry. Restrict access to tenant and request identifiers.
+- Set a dedicated `METRICS_AUTH_TOKEN` in the gateway and scraper, then restart workers. Scrape `GET /metrics` with `Authorization: Bearer <metrics-token>`. A 401 indicates a missing or invalid token. With an empty token production returns 404 and other environments allow unauthenticated access. Limit ingress to scrapers.
+- Scrape each process. Counters reset on restart. Watch `cordonplane_requests_total`, `cordonplane_pii_redactions_total`, `cordonplane_budget_rejections_total` and `cordonplane_hitl_events_total`. Compare `cordonplane_request_duration_seconds` with `cordonplane_pipeline_overhead_seconds`. The latter subtracts upstream waits and **includes Presidio**. The 50 ms deterministic benchmark removes that stage too.
+- Leave `OTEL_EXPORTER_OTLP_ENDPOINT` empty to disable export. For an approved collector set its trusted base URL and `OTEL_SERVICE_NAME`, then restart. The exporter appends `/v1/traces`. Check service name, collector path, connectivity and trace IDs if spans are absent. Use the [stage instrumentation](../gateway/app/core/telemetry.py) to distinguish enabled tracing from ordinary request logging.
 
 ## Native verification
 
@@ -140,4 +190,4 @@ uv run --directory gateway --locked python ../evals/e2e_benchmark.py
 uv run --directory gateway --locked python ../evals/load_test.py
 ```
 
-See [gateway CI](../.github/workflows/ci.yml), [web CI](../.github/workflows/web-ci.yml) and [remote image checks](../.github/workflows/docker-ci.yml). An image build does not validate live cloud credentials.
+See [gateway CI](../.github/workflows/ci.yml), [web CI](../.github/workflows/web-ci.yml), [security CI](../.github/workflows/security-ci.yml) and [remote image checks](../.github/workflows/docker-ci.yml). An image build does not validate live cloud credentials.
