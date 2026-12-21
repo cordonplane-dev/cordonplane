@@ -13,6 +13,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.admin.providers import router as providers_router
 from app.admin.router import router as admin_router
+from app.admin.siem import router as siem_router
+from app.audit.siem import dispatching
 from app.core.config import CorsSettings, get_settings
 from app.core.db import session_factory
 from app.core.logging import RequestLogging, configure
@@ -38,7 +40,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         tracing(runtime.otel_exporter_otlp_endpoint, runtime.otel_service_name),
     ):
         await PresidioPIIRedactor(runtime.pii_spacy_model).redact("warmup@example.org")
-        yield
+        async with dispatching():
+            yield
 
 
 app = FastAPI(lifespan=lifespan)
@@ -46,6 +49,7 @@ app.add_middleware(RequestContext)
 app.include_router(router)
 app.include_router(admin_router)
 app.include_router(providers_router)
+app.include_router(siem_router)
 app.include_router(llm_router)
 app.add_middleware(
     CORSMiddleware,

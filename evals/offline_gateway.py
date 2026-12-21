@@ -91,7 +91,7 @@ class LocalSessions:
             async def scalar(statement, params=None):
                 return (await execute(statement, params)).scalar()
 
-            yield SimpleNamespace(execute=execute, scalar=scalar)
+            yield SimpleNamespace(execute=execute, scalar=scalar, info={})
 
 
 def fixture_headers(index, role):

@@ -36,7 +36,10 @@ def context(tenant: UUID, provider: Provider) -> bytes:
 
 
 def seal(tenant: UUID, provider: Provider, secret: SecretStr) -> bytes:
-    aad = context(tenant, provider)
+    return seal_bound(context(tenant, provider), secret)
+
+
+def seal_bound(aad: bytes, secret: SecretStr) -> bytes:
     dek = AESGCM.generate_key(bit_length=256)
     wrap_nonce, nonce = os.urandom(12), os.urandom(12)
     wrapped = master().encrypt(wrap_nonce, dek, aad)
@@ -45,7 +48,10 @@ def seal(tenant: UUID, provider: Provider, secret: SecretStr) -> bytes:
 
 
 def unseal(tenant: UUID, provider: Provider, envelope: bytes) -> SecretStr:
-    aad = context(tenant, provider)
+    return unseal_bound(context(tenant, provider), envelope)
+
+
+def unseal_bound(aad: bytes, envelope: bytes) -> SecretStr:
     # v1: 12-byte nonce, wrapped 32-byte DEK + 16-byte tag, nonce, sealed value.
     dek = master().decrypt(envelope[:12], envelope[12:60], aad)
     value = AESGCM(dek).decrypt(envelope[60:72], envelope[72:], aad)

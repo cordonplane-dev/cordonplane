@@ -393,6 +393,28 @@ export async function invoke(agentKey: string, body: Record<string, unknown>) {
   };
 }
 
+export type SinkInput = {
+  name: string;
+  endpoint_url: string;
+  signing_secret: string;
+  is_active?: boolean;
+};
+export type Delivery = {
+  status: "delivered" | "failed" | "timeout";
+  http_code: number | null;
+};
+export type Sink = {
+  id: string;
+  name: string;
+  endpoint_url: string;
+  secret_last4: string;
+  is_active: boolean;
+  last_delivery_status: Delivery["status"] | null;
+  last_delivery_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
 export function adminClient(key: string) {
   function send<T>(path: string, method = "GET", body?: unknown) {
     return request<T>("/v1/admin/" + path, {
@@ -433,6 +455,24 @@ export function adminClient(key: string) {
       send<Approval>("hitl/" + encodeURIComponent(id) + "/" + action, "POST", {
         review_note: note.trim() || null,
       }),
+    sinks: () => send<Sink[]>("siem"),
+    addSink: (input: SinkInput) => send<Sink>("siem", "POST", input),
+    patchSink: (id: string, change: Partial<SinkInput>) =>
+      send<Sink>("siem/" + encodeURIComponent(id), "PATCH", change),
+    deleteSink: (id: string) => send<void>("siem/" + encodeURIComponent(id), "DELETE"),
+    testSink: (id: string) => send<Delivery>("siem/" + encodeURIComponent(id) + "/test", "POST"),
+    exportAudit: async (from: number, to: number, limit: number): Promise<Blob> => {
+      const query = new URLSearchParams({
+        format: "ndjson", from_seq: String(from), to_seq: String(to), limit: String(limit),
+      });
+      const response = await gatewayFetch("/v1/admin/audit/export?" + query, {
+        headers: { Authorization: "Bearer " + key },
+      });
+      if (!response.ok || !response.headers.get("content-type")?.startsWith("application/x-ndjson")) {
+        throw new GatewayError(response.status, "Audit export failed. Refresh the page and retry.");
+      }
+      return response.blob();
+    },
     audit: (limit: number, offset: number) =>
       send<AuditEvent[]>("audit?limit=" + limit + "&offset=" + offset),
     verify: () => send<Verification>("audit/verify", "POST"),

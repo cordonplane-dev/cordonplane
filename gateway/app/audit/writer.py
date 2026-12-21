@@ -12,6 +12,7 @@ from app.audit.hash_chain import (
     event_hash,
     payload_sha256,
 )
+from app.audit.siem import schedule
 from app.core.config import get_settings
 from app.core.db import tenant_session
 
@@ -97,4 +98,6 @@ async def write_event(
             "llm_usage": canonical_json(payload).decode() if record_usage else None,
         },
     )
-    return dict(result.mappings().one())
+    stored = dict(result.mappings().one())
+    schedule(session, tenant_id, stored)
+    return stored
