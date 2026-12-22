@@ -1,10 +1,16 @@
-# CordonPlane
+# CordonPlane v1.0.0
 
 **A multi-tenant security gateway for AI agents, tools and language models.** CordonPlane checks who is calling, what the tenant permits and how much the request could cost before it contacts an upstream service.
 
-A support agent can read a customer profile with sensitive fields masked. The same agent gets a denial for an unapproved SQL query and must wait for a human to approve an external webhook. For model requests, the agent uses a gateway key while CordonPlane keeps the provider credential in an encrypted vault.
+With the demo policies, a support agent can read a customer profile with sensitive fields masked. The same agent gets a denial for an unapproved SQL query and must wait for a human to approve the simulated webhook. For model requests, the agent uses a gateway key while CordonPlane keeps the provider credential in an encrypted vault.
 
-[Quickstart](#native-quickstart) · [Playground](#try-the-four-playground-scenarios) · [HTTP API](#http-api) · [LLM setup](#provider-vault-and-http-llm-proxy) · [Benchmarks](#measured-results) · [Threat model](docs/SECURITY.md) · [Runbook](docs/RUNBOOK.md) · [Deployment](docs/DEPLOYMENT.md)
+[Quickstart](#native-quickstart) · [Client examples](examples/README.md) · [Changelog](CHANGELOG.md) · [Release checklist](docs/RELEASE.md) · [Playground](#try-the-four-playground-scenarios) · [HTTP API](#http-api) · [LLM setup](#provider-vault-and-http-llm-proxy) · [Benchmarks](#measured-results) · [Threat model](docs/SECURITY.md) · [Runbook](docs/RUNBOOK.md) · [Deployment](docs/DEPLOYMENT.md)
+
+## What v1 covers
+
+The Next.js console lets tenant administrators manage CEL policies, review high-risk tool calls, rotate provider credentials and investigate audit events. Agents use HTTP endpoints for MCP tools and OpenAI or Anthropic requests, including streamed model responses.
+
+Each tenant has an HMAC-SHA256 audit chain in PostgreSQL. Operators can publish signed checkpoints to independent storage, stream selected records as NDJSON and forward signed events to a SIEM. JSON logs, Prometheus metrics and optional OpenTelemetry traces help diagnose failures. The [deployment guide](docs/DEPLOYMENT.md) covers the [Render blueprint](render.yaml) and [single-host Caddy setup](deploy/docker-compose.prod.yml).
 
 ## Choose a starting point
 
@@ -41,6 +47,9 @@ flowchart TD
     K --> Z
     L --> Z
     Z --> M[Admin console and audit verification API]
+    Z -->|After commit| N[Best-effort SIEM delivery]
+    M -->|On request| O[NDJSON export]
+    M -->|Explicit publication| P[Signed external checkpoint]
 ```
 
 | Behavior | Tool invocation | Model request |
@@ -165,7 +174,7 @@ $body = @{
 "X-API-Key: $env:CORDON_ADMIN_KEY" | curl.exe -sS -H '@-' -X POST http://127.0.0.1:8001/v1/admin/audit/verify
 ```
 
-Expect masked profile fields, `pii_redaction` counts and an `audit_event_id`. Check the verification body's `status`, `event_count` and `chain_head_hash`. Follow the [incident procedure](docs/RUNBOOK.md#respond-to-a-verification-alert) if verification fails.
+Expect masked profile fields, `pii_redaction` counts and an `audit_event_id`. Check `verified`, `anchor_status`, `event_count` and `chain_head_hash`. A valid internal chain can still have an unavailable checkpoint. Follow the [incident procedure](docs/RUNBOOK.md#respond-to-a-verification-alert) if verification fails.
 
 ## Optional container setup
 
@@ -179,10 +188,11 @@ On a host with Docker Compose, run the migration and demo seed steps on the host
 
 The [OpenAPI contract](docs/contracts/gateway-v1.yaml) defines request bodies, response schemas and errors. The native gateway also exposes [interactive API docs](http://127.0.0.1:8001/docs).
 
-For protected routes, send exactly one gateway credential using `Authorization: Bearer <gateway-key>` or `X-API-Key: <gateway-key>`. Admin routes require the authenticated `admin` role. The model routes reject raw provider keys as gateway credentials.
+For protected `/v1/` routes, send exactly one gateway credential using `Authorization: Bearer <gateway-key>` or `X-API-Key: <gateway-key>`. Admin routes require the authenticated `admin` role. The model routes reject raw provider keys as gateway credentials.
 
 | Access | Method and path | Result |
 | --- | --- | --- |
+| Scraper | `GET /metrics` | Prometheus text, with a separate bearer token when configured |
 | Public | `GET /healthz` | Process liveness without database or Redis calls |
 | Public | `GET /readyz` | PostgreSQL and Redis status, HTTP 503 if either fails |
 | Agent | `POST /v1/mcp/invoke` | Tool result (200), pending approval (202) or denial (403) |
@@ -199,12 +209,28 @@ For protected routes, send exactly one gateway credential using `Authorization: 
 | Admin | `POST /v1/admin/audit/anchor` | Publish a signed external checkpoint |
 | Admin | `GET /v1/admin/audit/anchors` | Paginated publication receipts |
 | Admin | `POST /v1/admin/audit/verify` | Chain and anchor status, event count and head hash |
+| Admin | `GET /v1/admin/audit/export` | Stream an inclusive sequence range as NDJSON |
+| Admin | `GET /v1/admin/siem` | List destinations, signing key suffixes and last delivery status |
+| Admin | `POST /v1/admin/siem` | Register a public HTTPS destination and signing secret |
+| Admin | `PATCH /v1/admin/siem/{id}` | Edit, pause, activate or rotate a sink |
+| Admin | `DELETE /v1/admin/siem/{id}` | Remove a destination |
+| Admin | `POST /v1/admin/siem/{id}/test` | Send a signed synthetic event, including to a paused sink |
 | Admin | `GET /v1/admin/providers` | Credential metadata and final four key characters |
 | Admin | `POST /v1/admin/providers` | Create or rotate a provider credential |
 | Admin | `PATCH /v1/admin/providers/{id}` | Enable, disable or rotate a credential |
 | Admin | `DELETE /v1/admin/providers/{id}` | Delete the tenant credential |
 
 For a tool replay, submit the original request with `hitl_approval_id` or the `X-Approval-ID` header. If both are present, they must agree. Changing the payload, waiting past expiry or reusing a consumed approval prevents execution.
+
+## Try a client offline
+
+The [HTTPX examples](examples/README.md) print sanitized request previews with `--dry-run`. Run from the repository root after syncing gateway dependencies.
+
+```sh
+uv run --directory gateway --locked python ../examples/mcp_tool_example.py --dry-run
+uv run --directory gateway --locked python ../examples/openai_proxy_example.py --dry-run --stream
+uv run --directory gateway --locked python ../examples/anthropic_proxy_example.py --dry-run --stream
+```
 
 ## Provider vault and HTTP LLM proxy
 
@@ -269,7 +295,7 @@ Reported usage settles the reservation in microdollars. A rejected upstream requ
 | Property | Mechanism and source |
 | --- | --- |
 | Identity comes from the key | [Authentication](gateway/app/middleware/auth.py) resolves an active HMAC-SHA256 digest. The tool router checks tenant, actor and role. |
-| Tenant data stays scoped | PostgreSQL migrations enable and force RLS for [policies and events](gateway/alembic/versions/0001_initial_rls_and_audit.py), [active-key lookup](gateway/alembic/versions/0002_tenant_api_keys.py), [holds](gateway/alembic/versions/0003_hitl_approvals.py) and [provider credentials](gateway/alembic/versions/0004_provider_vault.py). [Tenant sessions](gateway/app/core/db.py) set transaction-local context. Provision `cordon_app` with `NOBYPASSRLS`. |
+| Tenant data stays scoped | PostgreSQL migrations enable and force RLS for [policies and events](gateway/alembic/versions/0001_initial_rls_and_audit.py), [active-key lookup](gateway/alembic/versions/0002_tenant_api_keys.py), [holds](gateway/alembic/versions/0003_hitl_approvals.py), [provider credentials](gateway/alembic/versions/0004_provider_vault.py), [anchor receipts](gateway/alembic/versions/0005_audit_chain_anchors.py) and [SIEM sinks](gateway/alembic/versions/0006_siem_sinks.py). [Tenant sessions](gateway/app/core/db.py) set transaction-local context. Provision `cordon_app` with `NOBYPASSRLS`. |
 | Deny overrides allow | [CEL](gateway/app/policy/engine.py) fails closed on errors or no match. [Redaction](gateway/app/pii/redactor.py) screens tool inputs and outputs. Model responses pass through unchanged. |
 | Replay binds one invocation | [HITL](gateway/app/hitl/service.py) compares SHA-256 over the canonical original context. [Row locks](gateway/app/hitl/repository.py) serialize approval consumption. |
 | Limits hold across workers | [Redis Lua](gateway/app/budget/enforcer.py) checks both limits and reserves requests and estimated spend atomically. |
@@ -277,6 +303,14 @@ Reported usage settles the reservation in microdollars. A rejected upstream requ
 | Writers serialize per tenant | [Audit writer](gateway/app/audit/writer.py) takes `pg_advisory_xact_lock` before reading the head. Lock and append share one transaction, compatible with Neon PgBouncer transaction pooling. |
 | Retained history is verifiable | [Chain verifier](gateway/app/audit/hash_chain.py) checks tenant, sequence, previous hash and HMAC-SHA256. Tail loss needs an independent checkpoint. |
 | Browser keys are transient | [Console](web/src/app/console.tsx) and [Playground](web/src/app/playground/session.tsx) keep separate credentials in React memory. Reloading clears them. |
+
+## Audit evidence and SIEM
+
+**Verify Hash Chain** checks the retained history. Enable [external checkpoints](docs/RUNBOOK.md#publish-audit-checkpoints) to detect rollback below a signed sequence. Publication is manual or scheduled by an operator. Events written since the last checkpoint can still disappear without detection.
+
+In **Audit Log**, **Export NDJSON** downloads the visible sequence range. For a larger export, use `GET /v1/admin/audit/export?format=ndjson&from_seq=1&to_seq=1000&limit=1000`. Results are oldest first and omit free-form actor, tool and usage data. Use them for correlation. Full chain verification requires the retained records.
+
+**SIEM Webhooks** manages real HTTPS destinations. Delivery starts after commit and uses a bounded in-memory queue. Receivers should verify the timestamp and HMAC, deduplicate by event ID and check for sequence gaps. See [delivery and recovery](docs/RUNBOOK.md#operate-siem-webhooks).
 
 ## Gateway observability
 
@@ -297,6 +331,8 @@ Spans contain stage names and timings. Logs include authenticated tenant IDs,
 so restrict log access and retention.
 
 ## Verification
+
+[Security CI](.github/workflows/security-ci.yml) runs Gitleaks, Bandit, pip-audit and a production npm audit. [Gateway CI](.github/workflows/ci.yml) also runs [contract and authentication tests](gateway/tests/test_contract_and_auth_guards.py) and [network-blocked example previews](gateway/tests/test_examples.py).
 
 From the repository root, install the gateway dependencies and run the checks below. The marker filter excludes live integration tests even when a private development configuration exists. The [LLM tests](gateway/tests/test_llm.py) use synthetic credentials and mocked HTTP responses.
 
@@ -326,14 +362,35 @@ The [MCP scorecard](evals/reports/latest_scorecard.md) records **34 of 34 expect
 
 | Check | Recorded result |
 | --- | --- |
-| Attack cases blocked | 18/18 |
-| Benign calls incorrectly blocked | 0/8 |
-| Email, phone and SSN values masked across eight synthetic profiles | 24/24 |
-| Correct human approval holds | 12/12 |
+| Attack cases blocked | 100.00% (18/18) |
+| Benign calls incorrectly blocked | 0.00% (0/8) |
+| Email, phone and SSN values masked across eight synthetic profiles | 100.00% (24/24) |
+| Correct human approval holds | 100.00% (12/12) |
 | Audit chain verification | Passed |
 | Sequential gateway latency | p50 58.61 ms · p95 357.83 ms |
 
-The [load report](evals/reports/load_report.md) covers **96 calls** for one tenant in bursts of 24, 24 and 48. The $100 budget and 60-request ceiling held. All 96 audit sequences were contiguous and unique, with no 5xx responses or transport failures. See the report for measured throughput, upstream wait, gateway overhead and peak memory. The 50 ms target applies to deterministic p95, excluding both upstream HTTP wait and the full Presidio stage. It passed at **26.51 ms** for one tenant and **19.80 ms** for five. Including redaction, single-tenant pipeline p95 was **2,186.45 ms**. End-to-end p95 was **2,578.98 ms**. Peak RSS across the load runs was 246.09 MB.
+### PR #20 latency profile
+
+The [load report](evals/reports/load_report.md) compares the same 96 inputs after warmup. Single-tenant bursts launched 24, 24 and 48 calls. The paired control used stage timers on `13c64af`. PR #19's earlier 7,010.24 ms full-pipeline p95 was a separate run.
+
+| One tenant under concurrency | Before | After |
+| --- | ---: | ---: |
+| Deterministic p95 (ms) | 415.02 | 26.51 |
+| Presidio stage p95 (ms) | 4,230.51 | 2,166.68 |
+| Full pipeline p50 / p95 / p99 (ms) | 1,696.82 / 4,550.06 / 4,652.00 | 774.70 / 2,186.45 / 2,316.80 |
+| End-to-end p95 (ms) | 4,684.29 | 2,578.98 |
+| Requests per second | 10.54 | 16.73 |
+| Peak RSS in comparison (MB) | 239.43 | 236.89 |
+
+**The 50 ms target applies only to deterministic p95.** Full pipeline time excludes upstream HTTP wait. Deterministic time also excludes the entire Presidio stage, including worker wait. With NLP included, every workload exceeded 50 ms. There is no separate NLP target in the report.
+
+| Warm workload | Deterministic p95 (ms) | Full p95 including NLP (ms) | End-to-end p95 (ms) |
+| --- | ---: | ---: | ---: |
+| Sequential | 11.74 PASS | 72.85 | 79.75 |
+| One tenant, concurrent | 26.51 PASS | 2,186.45 | 2,578.98 |
+| Five tenants, concurrent | 19.80 PASS | 2,172.24 | 2,272.72 |
+
+The optimized gateway batches small payloads, bounds NLP workers, caches compiled CEL and reduces middleware handoffs. Redaction still dominates full latency. Five tenants admitted 88 calls versus 60 for one tenant because quotas are independent. The one-tenant run enforced the $100 budget and 60-call rate window. Chains verified with contiguous sequences and unique IDs. No 5xx or transport failures occurred. Across all runs peak RSS was **246.09 MB**, below the 1,500 MB ceiling.
 
 Both reports use in-process HTTPX transport, SQLite and an in-memory budget counter. The MCP scorecard includes model startup. The load report excludes warmup for both sequential and concurrent runs. These measurements cover the synthetic tool path only. They do not measure LLM providers, live network latency, PostgreSQL contention or Redis performance.
 
@@ -354,6 +411,7 @@ uv run --directory gateway --locked python ../evals/load_test.py
 | [gateway/alembic](gateway/alembic/) | PostgreSQL migrations, tenant policies and append-only audit enforcement |
 | [mcp-sandbox](mcp-sandbox/) | Synthetic customer profiles, fixed read-only SQL and simulated webhooks |
 | [web](web/) | Next.js, React and TypeScript for the overview, policy editor, approval queue, audit log and Playground |
+| [examples](examples/) | [MCP tool](examples/mcp_tool_example.py), [OpenAI](examples/openai_proxy_example.py) and [Anthropic](examples/anthropic_proxy_example.py) clients with offline previews |
 | [scripts](scripts/) and [evals](evals/) | Demo seeding, attack cases, load tests and recorded reports |
 | [docs](docs/) | API contract, threat model and operator runbook |
 
@@ -361,7 +419,11 @@ uv run --directory gateway --locked python ../evals/load_test.py
 
 Start from the latest `main` in [cordonplane-dev/cordonplane](https://github.com/cordonplane-dev/cordonplane). Create a feature branch, run the relevant checks and submit a [pull request](.github/pull_request_template.md) for review. Follow [CODEOWNERS](.github/CODEOWNERS) and the required checks before merging. Do not push directly to `main`.
 
-[Gateway CI](.github/workflows/ci.yml), [web CI](.github/workflows/web-ci.yml) and [Docker CI](.github/workflows/docker-ci.yml) cover the application checks and container builds. [External audit head anchoring](docs/RUNBOOK.md#publish-audit-checkpoints) is opt-in. Managed cloud deployment, single sign-on and SIEM integration remain planned work.
+[Gateway CI](.github/workflows/ci.yml), [web CI](.github/workflows/web-ci.yml) and [Docker CI](.github/workflows/docker-ci.yml) cover the application checks and container builds. [External audit head anchoring](docs/RUNBOOK.md#publish-audit-checkpoints) is opt-in. Use the [release checklist](docs/RELEASE.md) to verify a candidate before tagging.
+
+## Future Enterprise V2
+
+Potential future work includes OIDC/SAML single sign-on, SCIM provisioning, multi-region high availability and commercial billing. These capabilities are outside v1.0.0.
 
 ## Co-creators
 

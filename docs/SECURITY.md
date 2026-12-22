@@ -11,6 +11,8 @@ This model covers the [gateway contract](contracts/gateway-v1.yaml), the three [
 | Gateway to Redis | Every worker enforcing a tenant's limits must share the same Redis namespace. A prefix separates keys, but a principal with broad Redis write permission can reset counters. |
 | Gateway to tool | Only configured tools and origins are eligible. Treat returned JSON as sensitive. The demo calls HTTP endpoints under `/tools/`. The sandbox also exposes a separate MCP transport. |
 | Reviewer to browser | Administrators can change policies and review holds. Protect their keys and browser sessions separately from agent workloads. The application does not require a second distinct person to review a call. |
+| Gateway to model provider | The tenant authorizes an external processor. The gateway decrypts its provider key and sends supported request fields over HTTPS. Treat model output as untrusted. |
+| Gateway to external storage, SIEM and telemetry | Operators control storage and collector settings. Tenant admins control webhook destinations. Each destination has its own access, retention and incident response requirements. |
 
 ## What can go wrong
 
@@ -18,7 +20,7 @@ This model covers the [gateway contract](contracts/gateway-v1.yaml), the three [
 
 The [router](../gateway/app/proxy/router.py) compares the submitted tenant, actor and role to the authenticated principal. A mismatch denies execution. The [database helper](../gateway/app/core/db.py) sets `app.current_tenant_id` locally within each transaction.
 
-[Migration 0001](../gateway/alembic/versions/0001_initial_rls_and_audit.py) enables and forces RLS on policies and audit events. [0003](../gateway/alembic/versions/0003_hitl_approvals.py) does the same for holds. [0002](../gateway/alembic/versions/0002_tenant_api_keys.py) scopes active-key lookup to `app.auth_digest` before a tenant is known. The tenants directory itself has no such policy.
+[Migration 0001](../gateway/alembic/versions/0001_initial_rls_and_audit.py) enables and forces RLS on policies and audit events. [0003](../gateway/alembic/versions/0003_hitl_approvals.py) does the same for holds. [0002](../gateway/alembic/versions/0002_tenant_api_keys.py) scopes active-key lookup to `app.auth_digest` before a tenant is known. Forced RLS also covers [provider envelopes](../gateway/alembic/versions/0004_provider_vault.py), [anchor receipts](../gateway/alembic/versions/0005_audit_chain_anchors.py) and [SIEM sinks](../gateway/alembic/versions/0006_siem_sinks.py). The tenants directory itself has no such policy.
 
 [PostgreSQL RLS](https://www.postgresql.org/docs/current/ddl-rowsecurity.html) requires a restricted runtime role. Superusers and bypass roles can evade these policies. A stolen application database login can set session variables itself. Restrict direct database access and keep the owner URL away from untrusted workloads.
 
@@ -28,9 +30,17 @@ The [router](../gateway/app/proxy/router.py) compares the submitted tenant, acto
 
 The gateway cannot infer the user's intent. Novel identifiers may evade detection. Masking can change argument semantics. Free-form review notes, identities and other metadata should never contain secrets. Validate tool-specific authorization and customer ownership at the service that owns the data.
 
+### A model request exposes data or misuses a provider key
+
+The [provider vault](../gateway/app/llm/vault.py) encrypts each credential with a fresh AES-256-GCM data key and wraps that key under the master key. Both layers bind tenant and provider as authenticated data. The admin API returns metadata and the last four characters. A database copy alone lacks the master key. A compromised gateway process can decrypt credentials.
+
+The [LLM routes](../gateway/app/llm/router.py) derive identity from the gateway key, apply [input screening](../gateway/app/llm/request.py), evaluate tenant policies and reserve budget before forwarding. Scope rules by action, provider, model and role. Broad tool policies can also match model traffic. Model calls have no HITL gate. The [transport](../gateway/app/llm/upstream.py) pins a checked public address for a fixed provider origin and disables redirects and environment proxies.
+
+Redaction covers selected inbound text and tool fields. Extra request fields and responses, including SSE, can contain sensitive content. Restrict allowed clients and provider retention. Streaming errors can arrive after HTTP 200. Signed usage metadata records counts and internal costs. [Settlement](../gateway/app/llm/billing.py) can use estimates when usage is missing, and pricing is independent of provider invoices.
+
 ### A caller changes an approved payload or submits two replays
 
-The [HITL gate](../gateway/app/hitl/service.py) holds permitted external webhooks and estimates strictly above the threshold. It stores redacted arguments for review and hashes the original validated context before masking. The canonical JSON covers tenant, actor, role, tool, arguments, environment and estimate. The approval ID is excluded. SHA-256 binds the request without providing encryption.
+The [HITL gate](../gateway/app/hitl/service.py) holds permitted MCP webhook calls and tool estimates strictly above the threshold. It stores redacted arguments for review and hashes the original validated context before masking. The canonical JSON covers tenant, actor, role, tool, arguments, environment and estimate. The approval ID is excluded. SHA-256 binds the request without providing encryption.
 
 The caller must pass policy again. A [row lock](../gateway/app/hitl/repository.py) protects expiry, review and one-time consumption. A stale or changed approval cannot authorize execution. A high-risk call can receive a fresh hold. Consumption precedes budget reservation, so a subsequent failure can require another review. Review actions and their audit events share a transaction. Tool execution and audit append do not.
 
@@ -38,7 +48,7 @@ The caller must pass policy again. A [row lock](../gateway/app/hitl/repository.p
 
 [Lua reservation](../gateway/app/budget/enforcer.py) uses Redis time for fixed minute and UTC-day windows, checks both limits, then records a request and integer microdollars in one operation. Redis errors during reservation deny forwarding. The router refunds estimated spend for connection failures or upstream 422 responses, retaining the request count. A read timeout leaves execution uncertain.
 
-The caller supplies the estimate. Zero-cost calls still consume rate capacity. Denials and holds before reservation consume neither. These controls cannot enforce actual provider billing or cap unauthenticated traffic, policy evaluation or redaction work.
+For MCP calls the caller supplies the estimate. Zero-cost calls still consume rate capacity. Denials and holds before reservation consume neither. These controls cannot enforce actual provider billing or cap unauthenticated traffic, policy evaluation or redaction work.
 
 ### A tool attempts server-side request forgery
 
@@ -60,10 +70,32 @@ Protect the store independently of PostgreSQL. Local files are useful for offlin
 
 The [S3 adapter](../gateway/app/audit/s3.py) requires a public HTTPS endpoint, pins the checked address and disables redirects and environment proxies. Keep endpoint configuration trusted and restrict egress. See [setup](RUNBOOK.md#publish-audit-checkpoints) and [incident response](RUNBOOK.md#respond-to-a-verification-alert).
 
+## SIEM delivery and export
+
+The [SIEM API](../gateway/app/admin/siem.py) derives the tenant from the admin key. The shared envelope helper binds each signing secret to the tenant and sink UUID in a separate SIEM context. Only the suffix is returned. Names and destination URLs remain visible to administrators. Treat a compromised administrator as able to redirect future audit metadata.
+
+[Dispatch](../gateway/app/audit/siem.py) requires HTTPS and rejects credentials, queries and fragments. The [shared transport](../gateway/app/core/public_http.py) checks DNS answers for non-public addresses and blocked metadata destinations, pins the validated address while preserving TLS hostname verification and does not follow redirects. Rechecking on delivery limits DNS rebinding. A public endpoint can still forward data elsewhere. Enforce organization-specific egress policy outside the gateway.
+
+Receivers must verify the timestamp and HMAC-SHA256 signature over the exact bytes, reject stale requests and deduplicate IDs. The signature alone cannot prevent replay. Delivery begins after commit, outside the audit lock. Each process runs two workers with a 512-job in-memory queue. Overload, restarts or exhausted retries can lose notifications. Ordering and exactly-once delivery are not guaranteed. The [runbook](RUNBOOK.md#operate-siem-webhooks) explains recovery.
+
+The NDJSON export and automatic webhook body use the same selected fields. They omit raw actor names, tool names, usage and payloads. Tenant IDs, timestamps, decisions and hashes still reveal activity. Restrict downloads and downstream access. A partial export cannot independently verify the complete audit chain.
+
+## Logs, tracing and metrics
+
+[Request logging](../gateway/app/core/logging.py) uses route templates and a credential filter. Never rely on pattern matching to scrub arbitrary data from custom logs. Tenant IDs and caller-supplied correlation IDs can be sensitive. The [optional OTLP exporter](../gateway/app/core/telemetry.py) records stage spans without raw prompts, keys or exception details. Treat collector configuration as trusted.
+
+[Metrics](../gateway/app/core/metrics.py) omit actor, tenant and request IDs. Aggregate volumes and outcomes can still reveal activity. The [metrics route](../gateway/app/main.py) requires a separate bearer credential when configured. An empty token disables access in production but leaves other environments public. Explicitly set production mode and restrict network access.
+
+## Changes to code and dependencies
+
+[Security CI](../.github/workflows/security-ci.yml) runs on pull requests and pushes to main. Gitleaks uses full checkout history with a checksum-verified CLI fallback when the organization action license is unavailable. Bandit checks medium and high severity findings. pip-audit checks locked runtime versions against OSV. npm audit checks production dependencies at the high threshold. [Gateway tests](../gateway/tests/test_contract_and_auth_guards.py) compare route methods to the contract and check unauthenticated rejection.
+
+These checks can miss undisclosed vulnerabilities, novel secret formats and authorization mistakes between authenticated users. They do not revoke exposed credentials. Investigate alerts, restrict access, rotate affected secrets using the [rotation procedure](RUNBOOK.md#rotate-secrets) and review historical exposure.
+
 ## Browser credentials
 
 The [admin client](../web/src/lib/api.ts) captures its key in a closure held in React state. The [playground session](../web/src/app/playground/session.tsx) holds the Agent key separately across client navigation for replay. Neither is written by the console to browser storage, cookies or public environment settings. This avoids leaving a reusable key after reload. Disconnect the admin, clear the playground session and close the tab on shared machines. Reloading does not revoke a key. Active XSS, browser extensions, debugging tools or a compromised workstation can still expose it.
 
 ## Deployment boundaries
 
-[Compose](../docker-compose.yml) binds host ports to loopback. The sandbox exposes raw synthetic fields and bypasses the gateway when called directly. Keep it private. CORS limits browser origins and cannot authenticate a non-browser caller. The repository provides no managed ingress TLS, cloud firewall, private routing, outbound network policy, DDoS protection, SSO, SIEM or a managed checkpoint scheduler. Before exposing a service, assign owners for those controls, secret storage, backup recovery and alerting. [Docker CI](../.github/workflows/docker-ci.yml) checks startup with placeholders and cannot establish cloud isolation.
+[Compose](../docker-compose.yml) binds host ports to loopback. The sandbox exposes raw synthetic fields and bypasses the gateway when called directly. Keep it private. CORS limits browser origins and cannot authenticate a non-browser caller. The [deployment blueprints](DEPLOYMENT.md) include a Caddy TLS configuration and a private sandbox layout. Operators own firewall rules, DNS, private routing, egress restrictions, DDoS protection, the SIEM receiver and checkpoint scheduling. SSO is outside this release. Before exposing a service, assign owners for those controls, secret storage, backup recovery and alerting. [Docker CI](../.github/workflows/docker-ci.yml) checks startup with placeholders and cannot establish cloud isolation.

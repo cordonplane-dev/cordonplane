@@ -15,7 +15,7 @@ Use an isolated hosted demo for evaluation or a Linux VM for a single-host deplo
 - [ ] Create a dedicated Neon production branch from a clean baseline. Use the [role and grant checks](RUNBOOK.md#provision-a-development-branch) on that branch. Give `cordon_app` its own production password, `NOBYPASSRLS` and no privileged memberships. Never use the owner for runtime requests.
 - [ ] Use an isolated Upstash database with a `rediss://` URI and `REDIS_KEY_PREFIX=prod:`. Prefixes alone do not isolate credentials. Test network access from the actual deployment region.
 - [ ] Generate fresh, independent 32-byte random values in a secret manager. Encode each as URL-safe Base64. Never reuse dev-a or dev-b secrets, API keys, encrypted vault records or connection URLs. Rotate credentials exposed during setup before accepting traffic.
-- [ ] Back up and test recovery of the database and matching secret versions. On an existing deployment, **do not overwrite either key in place**. The vault uses the master key to unwrap provider credentials. The HMAC key authenticates API keys and signs audit events. Follow the [rotation procedure](RUNBOOK.md#rotate-secrets) and preserve an independent audit checkpoint.
+- [ ] Back up and test recovery of the database and matching secret versions. On an existing deployment, **do not overwrite either key in place**. The vault uses the master key to unwrap provider and SIEM credentials. The HMAC key authenticates API keys and signs audit events and external checkpoints. Follow the [rotation procedure](RUNBOOK.md#rotate-secrets) and preserve an independent audit checkpoint.
 - [ ] Set resource limits and restrict administrative access at the edge. Keep runtime secrets out of source control, build arguments, browser variables, CI logs and support tickets. Confirm that the sandbox contains only fixtures.
 
 ### Runtime settings
@@ -38,6 +38,8 @@ In public-only mode the MCP transport checks the resolved IP and connects to the
 
 Optional [external audit anchoring](RUNBOOK.md#publish-audit-checkpoints) is disabled by default. Use a persistent off-database volume or a separately protected object store. Container-local files disappear on replacement.
 
+Before exposing the service, review [metrics and tracing](RUNBOOK.md#configure-metrics-and-tracing) and [SIEM egress](RUNBOOK.md#operate-siem-webhooks). Configure a dedicated scraper token or leave metrics disabled in production. Complete the [release checks](RELEASE.md) against the deployed revision.
+
 ### Apply migrations before routing traffic
 
 Use a protected maintenance process with the repository checkout and locked gateway dependencies. Supply the complete production settings there, with the direct owner endpoint for `DATABASE_ADMIN_URL`. Confirm both endpoints refer to the intended production database. The gateway runtime image does not include the migration tree.
@@ -47,7 +49,7 @@ uv run --directory gateway --locked alembic upgrade head
 uv run --directory gateway --locked alembic current
 ```
 
-Confirm `0005_audit_chain_anchors (head)` at this revision and the six [forced RLS checks](RUNBOOK.md#configure-and-start-natively). Remove owner access from the runtime environment. The demo seed CLI is development-only. Provision tenant identities and policies through a reviewed administrative process before testing authenticated requests. There is no built-in production bootstrap account.
+Confirm `0006_siem_sinks (head)` at this revision and the seven [forced RLS checks](RUNBOOK.md#configure-and-start-natively). Remove owner access from the runtime environment. The demo seed CLI is development-only. Provision tenant identities and policies through a reviewed administrative process before testing authenticated requests. There is no built-in production bootstrap account.
 
 ## Path A — hosted demo
 
@@ -95,6 +97,6 @@ uv run --directory gateway --locked python ../scripts/smoke_deploy.py --gateway-
 
 The CLI checks liveness and readiness for HTTP 200, unauthenticated policy access for 401 or 403, gateway security headers, HSTS over HTTPS and no-store on API routes. The web check expects a direct 200. Use final URLs, because redirects are disabled.
 
-Run first with `CORDON_ADMIN_KEY` unset. For authenticated checks, inject a tenant Admin key into that variable through a secret manager, repeat the command and clear the variable. The optional `--admin-key` argument can appear in shell history or process listings. Admin checks require HTTPS. Only the two authenticated gateway requests receive the key. The CLI expects a policy list and `status=valid` from audit verification. It never prints response bodies or keys.
+Run first with `CORDON_ADMIN_KEY` unset. For authenticated checks, inject a tenant Admin key into that variable through a secret manager, repeat the command and clear the variable. The optional `--admin-key` argument can appear in shell history or process listings. Admin checks require HTTPS. Only the two authenticated gateway requests receive the key. The CLI expects a policy list and `status=valid` from audit verification. It also fails when `verified` is present and false. Confirm the intended `anchor_status` separately. It never prints response bodies or keys.
 
 Exit 0 means all requested checks passed, 1 means probe failures and 2 means invalid inputs. A 503 from readiness warrants checking PostgreSQL and Redis reachability. An invalid audit result requires the [incident procedure](RUNBOOK.md#respond-to-a-verification-alert). On a bad rollout, stop routing new requests, preserve evidence and restore the previous compatible image and configuration. Never downgrade the vault migration as a routine rollback because it drops stored credentials.
