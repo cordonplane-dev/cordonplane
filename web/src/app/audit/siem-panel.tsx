@@ -75,7 +75,7 @@ export function SiemPanel({ admin }: { admin: Admin }) {
         <p className="muted text-sm">Signed audit metadata only. Delivery is best effort.</p>
         <div className="flex gap-2">
           <button disabled={busy || list.loading} onClick={list.refresh}>Refresh</button>
-          <button className="primary" disabled={busy} onClick={() => open()}>Add webhook</button>
+          <button className="primary" disabled={admin.role !== "admin" || busy} onClick={() => open()}>Add webhook</button>
         </div>
       </div>
       {notice && <p role="status">{notice}</p>}
@@ -93,12 +93,12 @@ export function SiemPanel({ admin }: { admin: Admin }) {
             {sink.last_delivery_at && " at " + new Date(sink.last_delivery_at).toLocaleString()}
           </p>
           <div className="flex flex-wrap gap-2">
-            <button disabled={busy} onClick={() => change(sink, "test")}>Send Test Event</button>
-            <button disabled={busy} onClick={() => change(sink, "toggle")}>
+            <button disabled={admin.role !== "admin" || busy} onClick={() => change(sink, "test")}>Send Test Event</button>
+            <button disabled={admin.role !== "admin" || busy} onClick={() => change(sink, "toggle")}>
               {sink.is_active ? "Pause" : "Activate"}
             </button>
-            <button disabled={busy} onClick={() => open(sink)}>Rotate secret</button>
-            <button disabled={busy} className="danger" onClick={() => change(sink, "delete")}>Delete</button>
+            <button disabled={admin.role !== "admin" || busy} onClick={() => open(sink)}>Rotate secret</button>
+            <button disabled={admin.role !== "admin" || busy} className="danger" onClick={() => change(sink, "delete")}>Delete</button>
           </div>
         </article>
       ))}
@@ -122,7 +122,7 @@ export function SiemPanel({ admin }: { admin: Admin }) {
           {error && <p role="alert">{error}</p>}
           <div className="flex gap-2 justify-end">
             <button type="button" disabled={busy} onClick={() => dialog.current?.close()}>Cancel</button>
-            <button className="primary" disabled={busy}>{busy ? "Saving..." : "Save"}</button>
+            <button className="primary" disabled={admin.role !== "admin" || busy}>{busy ? "Saving..." : "Save"}</button>
           </div>
         </form>
       </dialog>

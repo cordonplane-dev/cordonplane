@@ -11,6 +11,7 @@ from sqlalchemy import text
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.admin.oidc import router as oidc_router
 from app.admin.providers import router as providers_router
 from app.admin.router import router as admin_router
 from app.admin.siem import router as siem_router
@@ -48,6 +49,7 @@ app = FastAPI(lifespan=lifespan)
 app.add_middleware(RequestContext)
 app.include_router(router)
 app.include_router(admin_router)
+app.include_router(oidc_router)
 app.include_router(providers_router)
 app.include_router(siem_router)
 app.include_router(llm_router)

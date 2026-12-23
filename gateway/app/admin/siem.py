@@ -10,9 +10,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from app.admin.providers import Key
-from app.admin.router import Admin
+from app.admin.router import Admin, Viewer
 from app.audit.hash_chain import canonical_json
 from app.audit.siem import Delivery, ExportEvent, binding, send, validate_endpoint
+from app.audit.writer import mutation
 from app.core.db import tenant_session
 from app.llm.vault import seal_bound
 from app.policy.schemas import StrictModel
@@ -84,7 +85,7 @@ async def values(
 
 
 @router.get("/siem")
-async def sinks(admin: Admin) -> list[SinkView]:
+async def sinks(admin: Viewer) -> list[SinkView]:
     async with tenant_session(admin.tenant_id) as session:
         rows = await session.execute(
             text(
@@ -106,7 +107,9 @@ async def create_sink(admin: Admin, body: SinkCreate) -> SinkView:
         """),
             params,
         )
-        return SinkView.model_validate(rows.mappings().one())
+        view=SinkView.model_validate(rows.mappings().one())
+        await mutation(session,admin,"siem_create",view.id)
+        return view
 
 
 @router.patch("/siem/{id}")
@@ -127,6 +130,7 @@ async def change_sink(admin: Admin, id: UUID, body: SinkPatch) -> SinkView:
         row = rows.mappings().one_or_none()
         if row is None:
             raise HTTPException(404, "Sink not found")
+        await mutation(session,admin,"siem_update",id)
         return SinkView.model_validate(row)
 
 
@@ -141,7 +145,7 @@ async def delete_sink(admin: Admin, id: UUID) -> None:
         )
         if result is None:
             raise HTTPException(404, "Sink not found")
-
+        await mutation(session,admin,"siem_delete",id)
 
 @router.post("/siem/{id}/test")
 async def test_sink(admin: Admin, id: UUID) -> Delivery:
@@ -157,6 +161,7 @@ async def test_sink(admin: Admin, id: UUID) -> Delivery:
         sink = rows.mappings().one_or_none()
         if sink is None:
             raise HTTPException(404, "Sink not found")
+        await mutation(session,admin,"siem_test",id)
     return await send(
         admin.tenant_id,
         dict(sink),
@@ -180,7 +185,7 @@ Sequence = Annotated[int, Query(ge=1, le=9223372036854775807)]
     },
 )
 async def export_audit(
-    admin: Admin,
+    admin: Viewer,
     format: Literal["ndjson"] = "ndjson",
     from_seq: Sequence = 1,
     to_seq: Sequence = 9223372036854775807,

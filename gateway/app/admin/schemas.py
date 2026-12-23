@@ -59,6 +59,9 @@ class AuditEvent(BaseModel):
     tenant_id: UUID
     seq: int
     actor_id: str
+    actor_sub: str | None = None
+    actor_type: str | None = None
+    actor_role: str | None = None
     tool_name: str
     decision: AuditDecision
     payload_sha256: str

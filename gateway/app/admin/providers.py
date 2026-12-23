@@ -7,7 +7,7 @@ from pydantic import AfterValidator, BaseModel, Field, SecretStr, model_validato
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.admin.router import Admin
+from app.admin.router import Admin, Viewer
 from app.audit.writer import write_event
 from app.core.db import tenant_session
 from app.llm.vault import ORIGINS, Provider, seal
@@ -86,7 +86,7 @@ async def audited(
 
 
 @router.get("")
-async def providers(admin: Admin) -> list[ProviderView]:
+async def providers(admin: Viewer) -> list[ProviderView]:
     async with tenant_session(admin.tenant_id) as session:
         rows = await session.execute(
             text(

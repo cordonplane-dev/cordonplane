@@ -1,3 +1,5 @@
+import logging
+from collections.abc import Callable
 from typing import Annotated
 from uuid import UUID, uuid4
 
@@ -15,6 +17,8 @@ from app.admin.schemas import (
 )
 from app.audit.anchors import AnchorMismatch, DisabledSink, SinkUnavailable, anchor_sink
 from app.audit.checkpoints import NoEvents, inspect_chain, publish_head, receipts
+from app.audit.writer import mutation
+from app.auth.oidc import RANK, Role
 from app.core.config import get_settings
 from app.core.db import tenant_session
 from app.core.metrics import hitl
@@ -26,18 +30,27 @@ from app.policy.schemas import PolicyRule
 router = APIRouter(prefix="/v1/admin", tags=["Administration"])
 
 
-def require_admin(request: Request) -> Principal:
-    principal: Principal = request.state.principal
-    if principal.actor_role != "admin":
-        raise HTTPException(403, "Administrator role required")
-    return principal
+def require_role(minimum: Role) -> Callable[[Request], Principal]:
+    def check(request: Request) -> Principal:
+        principal: Principal = request.state.principal
+        if (
+            principal.actor_type == "api_key"
+            and principal.actor_role != "admin"
+            or RANK.get(principal.actor_role, 0) < RANK[minimum]
+        ):
+            raise HTTPException(403, "Insufficient privileges")
+        return principal
+
+    return check
 
 
-Admin = Annotated[Principal, Depends(require_admin)]
+Admin = Annotated[Principal, Depends(require_role("admin"))]
+Operator = Annotated[Principal, Depends(require_role("operator"))]
+Viewer = Annotated[Principal, Depends(require_role("viewer"))]
 
 
 @router.get("/policies")
-async def policies(admin: Admin) -> list[PolicyRule]:
+async def policies(admin: Viewer) -> list[PolicyRule]:
     async with tenant_session(admin.tenant_id) as session:
         rows = await session.execute(
             text("""
@@ -60,6 +73,7 @@ async def create_policy(admin: Admin, body: PolicyInput) -> PolicyRule:
         """),
             {"tenant": admin.tenant_id, **rule.model_dump()},
         )
+        await mutation(session, admin, "policy_create", rule.id)
     return rule
 
 
@@ -95,6 +109,7 @@ async def update_policy(admin: Admin, policy_id: UUID, body: PolicyPatch) -> Pol
         """),
             {**params, **policy.model_dump()},
         )
+        await mutation(session, admin, "policy_update", policy_id)
     return PolicyRule(id=policy_id, **policy.model_dump())
 
 
@@ -109,11 +124,12 @@ async def delete_policy(admin: Admin, policy_id: UUID) -> None:
         )
         if removed is None:
             raise HTTPException(404, "Policy unavailable")
+        await mutation(session, admin, "policy_delete", policy_id)
 
 
 @router.get("/audit")
 async def audit_log(
-    admin: Admin,
+    admin: Viewer,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[AuditEvent]:
@@ -141,7 +157,16 @@ async def anchor_audit(admin: Admin) -> AnchorRecord:
     if isinstance(sink, DisabledSink):
         raise HTTPException(409, "Audit anchoring is disabled")
     try:
-        return await publish_head(admin.tenant_id, sink)
+        receipt = await publish_head(admin.tenant_id, sink)
+        # A new chain entry here would invalidate idempotent publication of the same head.
+        logging.getLogger("cordonplane.audit").info(
+            "Published audit anchor seq=%d actor_sub=%r actor_type=%s actor_role=%s",
+            receipt.anchored_seq,
+            admin.actor_id,
+            admin.actor_type,
+            admin.actor_role,
+        )
+        return receipt
     except NoEvents as exc:
         raise HTTPException(409, "No audit events yet") from exc
     except AnchorMismatch as exc:
@@ -152,7 +177,7 @@ async def anchor_audit(admin: Admin) -> AnchorRecord:
 
 @router.get("/audit/anchors")
 async def audit_anchors(
-    admin: Admin,
+    admin: Viewer,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[AnchorRecord]:
@@ -160,8 +185,25 @@ async def audit_anchors(
 
 
 @router.get("/hitl")
-async def approvals(admin: Admin, status: Status | None = None) -> list[Approval]:
+async def approvals(admin: Viewer, status: Status | None = None) -> list[Approval]:
     async with tenant_session(admin.tenant_id) as session:
+        if admin.actor_role != "admin":
+            # Read-only callers see effective expiry without writing review state.
+            rows = await session.execute(
+                text("""
+                SELECT *, (status IN ('pending','approved') AND expires_at<=clock_timestamp()) AS elapsed
+                FROM hitl_approvals WHERE tenant_id=:tenant ORDER BY created_at DESC
+            """),
+                {"tenant": admin.tenant_id},
+            )
+            result = []
+            for row in rows.mappings():
+                item = dict(row)
+                if item.pop("elapsed"):
+                    item["status"] = "expired"
+                if status is None or item["status"] == status:
+                    result.append(Approval.model_validate(item))
+            return result
         expired = await session.execute(
             text("""
             UPDATE hitl_approvals SET status='expired',updated_at=clock_timestamp()
@@ -183,7 +225,7 @@ async def approvals(admin: Admin, status: Status | None = None) -> list[Approval
 
 @router.post("/hitl/{approval_id}/approve")
 async def approve(
-    admin: Admin, approval_id: UUID, body: Review | None = None
+    admin: Operator, approval_id: UUID, body: Review | None = None
 ) -> Approval:
     try:
         return await HITLGateService().approve(
@@ -198,7 +240,7 @@ async def approve(
 
 @router.post("/hitl/{approval_id}/reject")
 async def reject(
-    admin: Admin, approval_id: UUID, body: Review | None = None
+    admin: Operator, approval_id: UUID, body: Review | None = None
 ) -> Approval:
     try:
         return await HITLGateService().reject(
