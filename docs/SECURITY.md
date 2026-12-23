@@ -6,7 +6,7 @@ This model covers the [gateway contract](contracts/gateway-v1.yaml), the three [
 
 | Crossing | Trust decision |
 | --- | --- |
-| Agent or browser to FastAPI | Treat request fields as claims. [Middleware](../gateway/app/middleware/context.py) authenticates protected routes. [Auth](../gateway/app/middleware/auth.py) accepts one bearer or `X-API-Key` credential. The [admin router](../gateway/app/admin/router.py) checks the admin role and derives tenant scope from the key. |
+| Agent or browser to FastAPI | Treat request fields as claims. [Middleware](../gateway/app/middleware/context.py) authenticates protected routes. [Auth](../gateway/app/middleware/auth.py) accepts one bearer or `X-API-Key` credential. The [admin router](../gateway/app/admin/router.py) enforces route-specific privileges for API keys and verified OIDC identities. |
 | Gateway to PostgreSQL | The normal process uses `cordon_app`. The [migration runner](../gateway/alembic/env.py) and [seed CLI](../scripts/seed_demo.py) require a separate privileged connection. Operators controlling that connection are trusted. |
 | Gateway to Redis | Every worker enforcing a tenant's limits must share the same Redis namespace. A prefix separates keys, but a principal with broad Redis write permission can reset counters. |
 | Gateway to tool | Only configured tools and origins are eligible. Treat returned JSON as sensitive. The demo calls HTTP endpoints under `/tools/`. The sandbox also exposes a separate MCP transport. |
@@ -15,6 +15,12 @@ This model covers the [gateway contract](contracts/gateway-v1.yaml), the three [
 | Gateway to external storage, SIEM and telemetry | Operators control storage and collector settings. Tenant admins control webhook destinations. Each destination has its own access, retention and incident response requirements. |
 
 ## What can go wrong
+
+### An identity or automation receives excessive access
+
+The [OIDC verifier](../gateway/app/auth/oidc.py) uses the tenant and issuer hints to locate an active [RLS-protected configuration](../gateway/alembic/versions/0007_oidc.py). It verifies RS256 or ES256 signatures with cached JWKS, issuer, audience, signed tenant, subject and time claims. Treat tenant and group assignment as issuer-controlled. The highest mapped role wins. Unmapped identities receive 403. Viewers have read access except OIDC configuration, operators can also review holds and admins manage configuration. This is pasted-token SSO without an interactive browser redirect or automatic renewal.
+
+For [GitOps](GITOPS.md), validate untrusted changes without write credentials. Restrict apply to protected deployments. Explicit pruning can delete unrelated deny rules across the tenant. Review the complete inventory and serialize writers.
 
 ### A caller substitutes another tenant's UUID
 
@@ -74,7 +80,7 @@ The [S3 adapter](../gateway/app/audit/s3.py) requires a public HTTPS endpoint, p
 
 ## SIEM delivery and export
 
-The [SIEM API](../gateway/app/admin/siem.py) derives the tenant from the admin key. The shared envelope helper binds each signing secret to the tenant and sink UUID in a separate SIEM context. Only the suffix is returned. Names and destination URLs remain visible to administrators. Treat a compromised administrator as able to redirect future audit metadata.
+The [SIEM API](../gateway/app/admin/siem.py) derives the tenant from the authenticated principal. The shared envelope helper binds each signing secret to the tenant and sink UUID in a separate SIEM context. Only the suffix is returned. Names and destination URLs remain visible to administrators. Treat a compromised administrator as able to redirect future audit metadata.
 
 [Dispatch](../gateway/app/audit/siem.py) requires HTTPS and rejects credentials, queries and fragments. The [shared transport](../gateway/app/core/public_http.py) checks DNS answers for non-public addresses and blocked metadata destinations, pins the validated address while preserving TLS hostname verification and does not follow redirects. Rechecking on delivery limits DNS rebinding. A public endpoint can still forward data elsewhere. Enforce organization-specific egress policy outside the gateway.
 
@@ -96,8 +102,8 @@ These checks can miss undisclosed vulnerabilities, novel secret formats and auth
 
 ## Browser credentials
 
-The [admin client](../web/src/lib/api.ts) captures its key in a closure held in React state. The [playground session](../web/src/app/playground/session.tsx) holds the Agent key separately across client navigation for replay. Neither is written by the console to browser storage, cookies or public environment settings. This avoids leaving a reusable key after reload. Disconnect the admin, clear the playground session and close the tab on shared machines. Reloading does not revoke a key. Active XSS, browser extensions, debugging tools or a compromised workstation can still expose it.
+The [admin client](../web/src/lib/api.ts) captures the admin key or OIDC token in a closure held in React state. The [playground session](../web/src/app/playground/session.tsx) holds the Agent key separately across client navigation for replay. Neither is written by the console to browser storage, cookies or public environment settings. This avoids leaving a reusable key after reload. Disconnect the admin, clear the playground session and close the tab on shared machines. Reloading does not revoke a key. Active XSS, browser extensions, debugging tools or a compromised workstation can still expose it.
 
 ## Deployment boundaries
 
-[Compose](../docker-compose.yml) binds host ports to loopback. The sandbox exposes raw synthetic fields and bypasses the gateway when called directly. Keep it private. CORS limits browser origins and cannot authenticate a non-browser caller. The [deployment blueprints](DEPLOYMENT.md) include a Caddy TLS configuration and a private sandbox layout. Operators own firewall rules, DNS, private routing, egress restrictions, DDoS protection, the SIEM receiver and checkpoint scheduling. SSO is outside this release. Before exposing a service, assign owners for those controls, secret storage, backup recovery and alerting. [Docker CI](../.github/workflows/docker-ci.yml) checks startup with placeholders and cannot establish cloud isolation.
+[Compose](../docker-compose.yml) binds host ports to loopback. The sandbox exposes raw synthetic fields and bypasses the gateway when called directly. Keep it private. CORS limits browser origins and cannot authenticate a non-browser caller. The [deployment blueprints](DEPLOYMENT.md) include a Caddy TLS configuration and a private sandbox layout. Operators own firewall rules, DNS, private routing, egress restrictions, DDoS protection, the SIEM receiver and checkpoint scheduling. The [Terraform blueprint](../infra/terraform/README.md) requires IMDSv2 and encrypted root storage, with SSH restricted to the operator CIDR. Egress remains open. Protect state, host access and the private gateway file. The profile cannot automatically sign gateway KMS requests. Before exposing a service, assign owners for those controls, secret storage, backup recovery and alerting. [Docker CI](../.github/workflows/docker-ci.yml) checks startup with placeholders and cannot establish cloud isolation.

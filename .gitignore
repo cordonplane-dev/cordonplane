@@ -12,3 +12,14 @@ node_modules/
 .next/
 dist/
 *.log
+
+# Terraform local state, input values and saved plans
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+terraform.tfvars
+*.tfvars.json
+*.auto.tfvars
+*.tfplan
+!terraform.tfvars.example

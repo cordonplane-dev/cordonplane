@@ -10,12 +10,18 @@ Use an isolated hosted demo for evaluation or a Linux VM for a single-host deplo
 
 [Render's free plan](https://render.com/docs/free) excludes private services. A free web service can send private requests but cannot receive them. The two-service Blueprint therefore incurs charges. Review costs before applying it. No path provisions a cloud account, DNS, database, provider subscription or managed backups automatically.
 
+## v1.1.0 deployment choices
+
+The [AWS Terraform blueprint](../infra/terraform/README.md) prepares the host for Path B. Complete the private environment handoff and DNS setup before starting Caddy. Use a reviewed commit until the release tag exists. The optional instance profile does not supply credentials to the current gateway client.
+
+Keep an admin key available while configuring [OIDC roles](RUNBOOK.md#tenant-access-and-policy-rollout). Verify the signed tenant claim and role mapping before enabling operator access. Run the [GitOps plan](GITOPS.md) against the intended tenant before applying policies. For AWS vault wrapping, configure the regional key and signing credentials following the [rotation procedure](RUNBOOK.md#rotate-secrets). Preserve local read keys until every legacy row and backup is accounted for.
+
 ## Before launch
 
 - [ ] Create a dedicated Neon production branch from a clean baseline. Use the [role and grant checks](RUNBOOK.md#provision-a-development-branch) on that branch. Give `cordon_app` its own production password, `NOBYPASSRLS` and no privileged memberships. Never use the owner for runtime requests.
 - [ ] Use an isolated Upstash database with a `rediss://` URI and `REDIS_KEY_PREFIX=prod:`. Prefixes alone do not isolate credentials. Test network access from the actual deployment region.
 - [ ] Generate fresh, independent 32-byte random values in a secret manager. Encode each as URL-safe Base64. Never reuse dev-a or dev-b secrets, API keys, encrypted vault records or connection URLs. Rotate credentials exposed during setup before accepting traffic.
-- [ ] Back up and test recovery of the database and matching secret versions. On an existing deployment, **do not overwrite either key in place**. The vault uses the master key to unwrap provider and SIEM credentials. The HMAC key authenticates API keys and signs audit events and external checkpoints. Follow the [rotation procedure](RUNBOOK.md#rotate-secrets) and preserve an independent audit checkpoint.
+- [ ] Back up and test recovery of the database and matching secret versions. On an existing deployment, **do not overwrite either key in place**. The default local vault uses the master key to unwrap provider and SIEM credentials. The HMAC key authenticates API keys and signs audit events and external checkpoints. Follow the [rotation procedure](RUNBOOK.md#rotate-secrets) and preserve an independent audit checkpoint.
 - [ ] Set resource limits and restrict administrative access at the edge. Keep runtime secrets out of source control, build arguments, browser variables, CI logs and support tickets. Confirm that the sandbox contains only fixtures.
 
 ### Runtime settings
@@ -49,7 +55,7 @@ uv run --directory gateway --locked alembic upgrade head
 uv run --directory gateway --locked alembic current
 ```
 
-Confirm `0006_siem_sinks (head)` at this revision and the seven [forced RLS checks](RUNBOOK.md#configure-and-start-natively). Remove owner access from the runtime environment. The demo seed CLI is development-only. Provision tenant identities and policies through a reviewed administrative process before testing authenticated requests. There is no built-in production bootstrap account.
+Confirm `0008_vault_keys (head)` at this revision and the eight [forced RLS checks](RUNBOOK.md#configure-and-start-natively). Remove owner access from the runtime environment. The demo seed CLI is development-only. Provision tenant identities and policies through a reviewed administrative process before testing authenticated requests. There is no built-in production bootstrap account.
 
 ## Path A — hosted demo
 
@@ -74,7 +80,7 @@ Set the exact final console origin in gateway CORS and restart it. Rebuild the c
 ## Path B — single Linux VM
 
 1. Point the public domain at the VM. Allow inbound TCP 80 and 443, restrict operator access, and deny direct ingress to application ports. Verify any AAAA record reaches this host. [Caddy automatic HTTPS](https://caddyserver.com/docs/automatic-https) needs working DNS, reachable challenge ports and persistent certificate storage.
-2. On the VM create a private mode-0600 file outside the repository, such as `/etc/cordonplane/gateway.env`. Include only the two restricted database variables, Redis URI, master key, signing secret and any reviewed limit overrides. Compose sets CORS, the sandbox allowlist, `prod:` prefix and model. Keep the file readable only by the deployment operator.
+2. On the VM create a private mode-0600 file outside the repository, such as `/etc/cordonplane/gateway.env`. Include only the two restricted database variables, Redis URI, vault key settings, signing secret and reviewed production overrides. Compose sets CORS, the sandbox allowlist, `prod:` prefix and model. Keep the file readable only by the deployment operator.
 3. From the repository root on the **remote Linux VM**, substitute your hostname and file path. Keep the same exports for future changes. Avoid printing expanded Compose configuration.
 
 ```sh

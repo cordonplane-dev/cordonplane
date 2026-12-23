@@ -36,13 +36,13 @@ uv run --directory gateway --locked alembic upgrade head
 uv run --directory gateway --locked alembic current
 ```
 
-Expect `0006_siem_sinks` at this revision. As the owner, inspect the table flags and verify that the seven protected tables each show both flags true.
+Expect `0008_vault_keys` at this revision. As the owner, inspect the table flags and verify that the eight protected tables each show both flags true.
 
 ```sql
 SELECT relname, relrowsecurity, relforcerowsecurity
 FROM pg_class
 WHERE relnamespace = 'public'::regnamespace
-  AND relname IN ('policies', 'audit_events', 'tenant_api_keys', 'hitl_approvals', 'tenant_provider_credentials', 'audit_chain_anchors', 'tenant_siem_sinks')
+  AND relname IN ('policies', 'audit_events', 'tenant_api_keys', 'hitl_approvals', 'tenant_provider_credentials', 'audit_chain_anchors', 'tenant_siem_sinks', 'tenant_oidc_providers')
 ORDER BY relname;
 ```
 
@@ -70,8 +70,8 @@ uv run --directory gateway --locked alembic current
 uv run --directory gateway --locked alembic history
 ```
 
-3. Expect a single local head, `0006_siem_sinks`. Stop on an unknown database revision or multiple heads. For a known ancestor, review the pending [migration files](../gateway/alembic/versions/), then run `uv run --directory gateway --locked alembic upgrade head` once. A database at `0005_audit_chain_anchors` needs the SIEM table.
-4. Repeat `current` and the seven-table check above. Confirm the restricted role still has no bypass privilege. Remove owner access from serving processes, restart with branch-specific settings and check readiness and authenticated audit access. Record the revision before switching profiles.
+3. Expect a single local head, `0008_vault_keys`. Stop on an unknown database revision or multiple heads. For a known ancestor, review the pending [migration files](../gateway/alembic/versions/), then run `uv run --directory gateway --locked alembic upgrade head` once. From v1.0.0, review 0007 for OIDC and 0008 for vault metadata. Keep prior read keys available.
+4. Repeat `current` and the eight-table check above. Confirm the restricted role still has no bypass privilege. Remove owner access from serving processes, restart with branch-specific settings and check readiness and authenticated audit access. Record the revision before switching profiles.
 5. If migration fails, pause the rollout and preserve the error without connection details. Check grants and the actual revision before retrying. Never stamp an unverified schema or downgrade to recover credentials. Restore a known-good copy if necessary.
 
 ## Exercise a review
@@ -82,6 +82,13 @@ Connect the `demo-admin` Admin key to the console. Enter the `demo` Agent key, t
 2. In [HITL Queue](http://localhost:3000/hitl), compare actor, tool, reason, redacted arguments and digest. Reject unexpected requests. Keep review notes free of personal data. The [admin routes](../gateway/app/admin/router.py) record the decision and the [repository](../gateway/app/hitl/repository.py) appends its review event in the same transaction.
 3. After approval, return to the same Playground session and choose **Replay Approved Call**. A programmatic caller sends the original fields with `hitl_approval_id` or `X-Approval-ID`. Conflicting IDs yield 422. Policy runs again. An expired, consumed or mismatched approval cannot authorize execution. The simulator reports no external delivery.
 4. Check the [audit viewer](http://localhost:3000/audit). For 401 check the single credential and key status. For 403 inspect `policy_decision.reason` when present, identity, role and budget. Preserve `X-Request-ID` for diagnostics. After a timeout, reconcile downstream state before retrying a side effect.
+
+## Tenant access and policy rollout
+
+1. On the [v1.1.0 EC2 host](../infra/terraform/README.md), check cloud-init, the service and HTTPS readiness before onboarding. Keep DNS pointed at the current public IP. Run migrations from a separate trusted workstation.
+2. Use a tenant admin key to configure `POST /v1/admin/oidc` with `issuer_url`, `jwks_uri`, `audience`, `role_claim` and `role_mapping_json`. Map issuer-controlled group names to `viewer`, `operator` or `admin`. Verify RS256 or ES256 tokens have a key ID and signed `tenant_id` UUID, issuer, audience, subject, expiry and not-before claims. Use the [API contract](contracts/gateway-v1.yaml) for exact field names.
+3. In Connect admin, paste the OIDC bearer token and verify the badge and `GET /v1/admin/me`. A viewer can list policies, an operator can also review holds and an admin can change configuration. Check unmapped groups return 403. If access breaks, use the retained admin key to disable the provider with `PATCH /v1/admin/oidc/{id}` and `{"is_active":false}`.
+4. Use [GitOps](GITOPS.md) to validate locally, review the tenant plan and apply from a trusted runner. Confirm a second plan shows no changes. Keep pruning disabled unless the bundle owns all tenant policies. The CLI expects an origin, so use a trusted direct gateway origin or a dedicated proxy that forwards `/v1/`. Caddy's console `/api` prefix is not accepted by this CLI.
 
 ## Rotate secrets
 
