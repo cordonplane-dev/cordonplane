@@ -45,7 +45,7 @@ async def local(monkeypatch):
                 text("""
                 CREATE TABLE tenant_provider_credentials (
                 id UUIDTEXT PRIMARY KEY,tenant_id UUIDTEXT,provider TEXT,key_label TEXT,
-                encrypted_api_key BLOB,key_nonce_or_version INTEGER,key_last4 TEXT,
+                encrypted_api_key BLOB,wrapped_dek BLOB,kek_id TEXT,kek_version TEXT,key_nonce_or_version INTEGER,key_last4 TEXT,
                 upstream_base_url TEXT,is_active BOOLVAL DEFAULT 1,
                 created_at DATETIMEVAL DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIMEVAL DEFAULT CURRENT_TIMESTAMP, UNIQUE(tenant_id,provider))
@@ -82,16 +82,28 @@ async def test_envelope_and_admin(local, caplog):
     assert (await api.get(VAULT, headers=USER)).status_code == 403
     identity = await configure(api)
     with engine.begin() as conn:
-        envelope = conn.scalar(
-            text("SELECT encrypted_api_key FROM tenant_provider_credentials")
+        envelope = dict(
+            conn.execute(
+                text(
+                    "SELECT encrypted_api_key AS sealed,wrapped_dek,kek_id,kek_version FROM tenant_provider_credentials"
+                )
+            )
+            .mappings()
+            .one()
         )
-    assert SECRET.encode() not in envelope
-    assert vault.unseal(TENANT, "openai", envelope).get_secret_value() == SECRET
+    assert SECRET.encode() not in envelope["sealed"]
+    assert (
+        await vault.unseal_bound(vault.context(TENANT, "openai"), envelope)
+    ).get_secret_value() == SECRET
     for tenant, provider in ((uuid4(), "openai"), (TENANT, "anthropic")):
         with pytest.raises(InvalidTag):
-            vault.unseal(tenant, provider, envelope)
+            await vault.unseal_bound(vault.context(tenant, provider), envelope)
     with pytest.raises(InvalidTag):
-        vault.unseal(TENANT, "openai", envelope[:-1] + bytes([envelope[-1] ^ 1]))
+        value = envelope["sealed"]
+        await vault.unseal_bound(
+            vault.context(TENANT, "openai"),
+            {**envelope, "sealed": value[:-1] + bytes([value[-1] ^ 1])},
+        )
     assert await configure(api) == identity
     path = VAULT + "/" + identity
     rotated = await api.patch(

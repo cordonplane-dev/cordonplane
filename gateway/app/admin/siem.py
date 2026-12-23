@@ -69,6 +69,9 @@ async def values(
         "url": body.endpoint_url,
         "active": body.is_active,
         "sealed": None,
+        "wrapped_dek": None,
+        "kek_id": None,
+        "kek_version": None,
         "suffix": None,
     }
     if body.signing_secret:
@@ -78,7 +81,7 @@ async def values(
                 422, "Keep the signing credential separate from public fields."
             )
         params.update(
-            sealed=seal_bound(binding(tenant, identity), body.signing_secret),
+            **await seal_bound(binding(tenant, identity), body.signing_secret),
             suffix=raw[-4:],
         )
     return params
@@ -102,13 +105,13 @@ async def create_sink(admin: Admin, body: SinkCreate) -> SinkView:
     async with tenant_session(admin.tenant_id) as session:
         rows = await session.execute(
             text("""
-          INSERT INTO tenant_siem_sinks (id,tenant_id,name,endpoint_url,encrypted_signing_secret,secret_last4,is_active)
-          VALUES (:id,:tenant,:name,:url,:sealed,:suffix,:active) RETURNING id,name,endpoint_url,secret_last4,is_active,last_delivery_status,last_delivery_at,created_at,updated_at
+          INSERT INTO tenant_siem_sinks (id,tenant_id,name,endpoint_url,encrypted_signing_secret,wrapped_dek,kek_id,kek_version,secret_last4,is_active)
+          VALUES (:id,:tenant,:name,:url,:sealed,:wrapped_dek,:kek_id,:kek_version,:suffix,:active) RETURNING id,name,endpoint_url,secret_last4,is_active,last_delivery_status,last_delivery_at,created_at,updated_at
         """),
             params,
         )
-        view=SinkView.model_validate(rows.mappings().one())
-        await mutation(session,admin,"siem_create",view.id)
+        view = SinkView.model_validate(rows.mappings().one())
+        await mutation(session, admin, "siem_create", view.id)
         return view
 
 
@@ -122,7 +125,8 @@ async def change_sink(admin: Admin, id: UUID, body: SinkPatch) -> SinkView:
             text("""
           UPDATE tenant_siem_sinks SET name=COALESCE(:name,name),endpoint_url=COALESCE(:url,endpoint_url),
             is_active=COALESCE(:active,is_active),encrypted_signing_secret=COALESCE(:sealed,encrypted_signing_secret),
-            secret_last4=COALESCE(:suffix,secret_last4),updated_at=CURRENT_TIMESTAMP
+            wrapped_dek=COALESCE(:wrapped_dek,wrapped_dek),kek_id=COALESCE(:kek_id,kek_id),
+            kek_version=COALESCE(:kek_version,kek_version),secret_last4=COALESCE(:suffix,secret_last4),updated_at=CURRENT_TIMESTAMP
           WHERE tenant_id=:tenant AND id=:id RETURNING id,name,endpoint_url,secret_last4,is_active,last_delivery_status,last_delivery_at,created_at,updated_at
         """),
             params,
@@ -130,7 +134,7 @@ async def change_sink(admin: Admin, id: UUID, body: SinkPatch) -> SinkView:
         row = rows.mappings().one_or_none()
         if row is None:
             raise HTTPException(404, "Sink not found")
-        await mutation(session,admin,"siem_update",id)
+        await mutation(session, admin, "siem_update", id)
         return SinkView.model_validate(row)
 
 
@@ -145,7 +149,8 @@ async def delete_sink(admin: Admin, id: UUID) -> None:
         )
         if result is None:
             raise HTTPException(404, "Sink not found")
-        await mutation(session,admin,"siem_delete",id)
+        await mutation(session, admin, "siem_delete", id)
+
 
 @router.post("/siem/{id}/test")
 async def test_sink(admin: Admin, id: UUID) -> Delivery:
@@ -153,7 +158,7 @@ async def test_sink(admin: Admin, id: UUID) -> Delivery:
     async with tenant_session(admin.tenant_id) as session:
         rows = await session.execute(
             text("""
-          SELECT id,endpoint_url,encrypted_signing_secret,updated_at FROM tenant_siem_sinks
+          SELECT id,endpoint_url,encrypted_signing_secret AS sealed,wrapped_dek,kek_id,kek_version,updated_at FROM tenant_siem_sinks
           WHERE tenant_id=:tenant AND id=:id
         """),
             {"tenant": admin.tenant_id, "id": id},
@@ -161,7 +166,7 @@ async def test_sink(admin: Admin, id: UUID) -> Delivery:
         sink = rows.mappings().one_or_none()
         if sink is None:
             raise HTTPException(404, "Sink not found")
-        await mutation(session,admin,"siem_test",id)
+        await mutation(session, admin, "siem_test", id)
     return await send(
         admin.tenant_id,
         dict(sink),

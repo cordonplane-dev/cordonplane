@@ -3,7 +3,6 @@
 import asyncio
 import base64
 import hashlib
-import hmac
 import re
 from datetime import UTC, datetime, timedelta
 from io import StringIO
@@ -22,6 +21,7 @@ from app.audit.anchors import (
     SinkUnavailable,
     prefix,
 )
+from app.core.aws import sign
 from app.core.config import Settings
 from app.core.public_http import PublicAddressTransport
 
@@ -66,7 +66,7 @@ class S3Sink(AnchorSink):
         self, method: str, url: httpx.URL, body: bytes, now: datetime
     ) -> dict[str, str]:
         cfg = self.settings
-        day = now.strftime("%Y%m%d")
+
         stamp = now.strftime("%Y%m%dT%H%M%SZ")
         region = cfg.audit_anchor_s3_region
         digest = hashlib.sha256(body)
@@ -92,24 +92,16 @@ class S3Sink(AnchorSink):
                         ).decode(),
                     }
                 )
-        names = ";".join(sorted(headers))
-        fields = "".join(f"{k}:{headers[k]}\n" for k in sorted(headers))
-        # Only fixed ASCII paths and lexically sorted, percent-encoded parameters.
-        canonical = f"{method}\n{url.path}\n{url.query.decode()}\n{fields}\n{names}\n{digest.hexdigest()}"
-        scope = f"{day}/{region}/s3/aws4_request"
-        to_sign = f"AWS4-HMAC-SHA256\n{stamp}\n{scope}\n{hashlib.sha256(canonical.encode()).hexdigest()}"
-        signing_key = (
-            b"AWS4" + cfg.audit_anchor_s3_secret_access_key.get_secret_value().encode()
+        return sign(
+            method,
+            url,
+            body,
+            headers,
+            region,
+            "s3",
+            cfg.audit_anchor_s3_access_key_id.get_secret_value(),
+            cfg.audit_anchor_s3_secret_access_key.get_secret_value(),
         )
-        for part in scope.split("/"):
-            signing_key = hmac.digest(signing_key, part.encode(), "sha256")
-        signature = hmac.digest(signing_key, to_sign.encode(), "sha256").hex()
-        access = cfg.audit_anchor_s3_access_key_id.get_secret_value()
-        headers["authorization"] = (
-            f"AWS4-HMAC-SHA256 Credential={access}/{scope}, "
-            f"SignedHeaders={names}, Signature={signature}"
-        )
-        return headers
 
     async def _request(self, method: str, suffix: str, body: bytes = b"") -> bytes:
         cfg = self.settings

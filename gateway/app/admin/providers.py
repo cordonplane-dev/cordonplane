@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.admin.router import Admin, Viewer
 from app.audit.writer import write_event
 from app.core.db import tenant_session
-from app.llm.vault import ORIGINS, Provider, seal
+from app.llm.vault import ORIGINS, Provider, context, seal_bound
 from app.middleware.auth import Principal
 from app.policy.schemas import StrictModel
 
@@ -101,15 +101,17 @@ async def providers(admin: Viewer) -> list[ProviderView]:
 async def configure(admin: Admin, body: ProviderInput) -> ProviderView:
     tenant = admin.tenant_id
     identity = uuid4()
+    envelope = await seal_bound(context(tenant, body.provider), body.api_key)
     async with tenant_session(tenant) as session:
         rows = await session.execute(
             text("""
             INSERT INTO tenant_provider_credentials
-            (id,tenant_id,provider,key_label,encrypted_api_key,key_nonce_or_version,key_last4,upstream_base_url)
-            VALUES (:id,:tenant,:provider,:label,:sealed,1,:suffix,:origin)
+            (id,tenant_id,provider,key_label,encrypted_api_key,wrapped_dek,kek_id,kek_version,key_nonce_or_version,key_last4,upstream_base_url)
+            VALUES (:id,:tenant,:provider,:label,:sealed,:wrapped_dek,:kek_id,:kek_version,2,:suffix,:origin)
             ON CONFLICT (tenant_id,provider) DO UPDATE SET
                 key_label=excluded.key_label, encrypted_api_key=excluded.encrypted_api_key,
-                key_nonce_or_version=1,key_last4=excluded.key_last4,
+                wrapped_dek=excluded.wrapped_dek,kek_id=excluded.kek_id,kek_version=excluded.kek_version,
+                key_nonce_or_version=2,key_last4=excluded.key_last4,
                 upstream_base_url=excluded.upstream_base_url,updated_at=CURRENT_TIMESTAMP
             RETURNING id,provider,key_label,key_last4,upstream_base_url,is_active,created_at,updated_at
         """),
@@ -118,7 +120,7 @@ async def configure(admin: Admin, body: ProviderInput) -> ProviderView:
                 "id": identity,
                 "provider": body.provider,
                 "label": body.key_label,
-                "sealed": seal(tenant, body.provider, body.api_key),
+                **envelope,
                 "suffix": body.api_key.get_secret_value()[-4:],
                 "origin": ORIGINS[body.provider],
             },
@@ -144,13 +146,21 @@ async def change(id: UUID, admin: Admin, body: ProviderPatch) -> ProviderView:
             raise HTTPException(404, "Provider not found")
         params.update(
             active=body.is_active,
-            sealed=seal(tenant, provider, body.api_key) if body.api_key else None,
+            sealed=None,
+            wrapped_dek=None,
+            kek_id=None,
+            kek_version=None,
             suffix=body.api_key.get_secret_value()[-4:] if body.api_key else None,
         )
+        if body.api_key:
+            params.update(await seal_bound(context(tenant, provider), body.api_key))
         result = await session.execute(
             text("""
             UPDATE tenant_provider_credentials SET
                 encrypted_api_key=COALESCE(:sealed,encrypted_api_key),
+                wrapped_dek=COALESCE(:wrapped_dek,wrapped_dek),kek_id=COALESCE(:kek_id,kek_id),
+                kek_version=COALESCE(:kek_version,kek_version),
+                key_nonce_or_version=CASE WHEN CAST(:sealed AS bytea) IS NULL THEN key_nonce_or_version ELSE 2 END,
                 key_last4=COALESCE(:suffix,key_last4),is_active=COALESCE(:active,is_active),
                 updated_at=CURRENT_TIMESTAMP WHERE id=:id AND tenant_id=:tenant RETURNING id,provider,key_label,key_last4,upstream_base_url,is_active,created_at,updated_at
         """),
