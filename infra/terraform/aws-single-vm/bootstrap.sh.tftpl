@@ -1,0 +1,45 @@
+#!/bin/bash
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y ca-certificates curl git
+install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+chmod 0644 /etc/apt/keyrings/docker.asc
+echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable' >/etc/apt/sources.list.d/docker.list
+apt-get update
+apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+systemctl enable --now docker
+
+install -d -m 0700 /etc/cordonplane
+install -d -m 0755 /opt/cordonplane
+cat >/etc/systemd/system/cordonplane.service <<'UNIT'
+[Unit]
+Description=CordonPlane production stack
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+ConditionFileNotEmpty=/etc/cordonplane/gateway.env
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/cordonplane
+Environment=DOMAIN=${domain}
+Environment=GATEWAY_ENV_FILE=/etc/cordonplane/gateway.env
+ExecStart=/usr/bin/docker compose -f deploy/docker-compose.prod.yml up --build --detach --wait
+ExecStop=/usr/bin/docker compose -f deploy/docker-compose.prod.yml stop
+TimeoutStartSec=30min
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+cd /opt/cordonplane
+git init --quiet
+git remote add origin '${repo_url}'
+GIT_TERMINAL_PROMPT=0 git fetch --depth=1 origin '${repo_ref}'
+git checkout --detach FETCH_HEAD
+test -f deploy/docker-compose.prod.yml
+test -f deploy/Caddyfile
+# The operator enables the service after verifying the checkout and installing gateway.env.

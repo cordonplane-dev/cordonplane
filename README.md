@@ -1,10 +1,21 @@
-# CordonPlane v1.0.0
+# CordonPlane v1.1.0
 
 **A multi-tenant security gateway for AI agents, tools and language models.** CordonPlane checks who is calling, what the tenant permits and how much the request could cost before it contacts an upstream service.
 
 With the demo policies, a support agent can read a customer profile with sensitive fields masked. The same agent gets a denial for an unapproved SQL query and must wait for a human to approve the simulated webhook. For model requests, the agent uses a gateway key while CordonPlane keeps the provider credential in an encrypted vault.
 
 [Quickstart](#native-quickstart) · [Client examples](examples/README.md) · [Changelog](CHANGELOG.md) · [Release checklist](docs/RELEASE.md) · [Playground](#try-the-four-playground-scenarios) · [HTTP API](#http-api) · [LLM setup](#provider-vault-and-http-llm-proxy) · [Benchmarks](#measured-results) · [Threat model](docs/SECURITY.md) · [Runbook](docs/RUNBOOK.md) · [Deployment](docs/DEPLOYMENT.md)
+
+## New in v1.1.0
+
+| Operator task | Where to start |
+| --- | --- |
+| Give reviewers limited access | Connect with an existing admin key or paste an OIDC bearer JWT. [Configure roles](docs/RUNBOOK.md#tenant-access-and-policy-rollout) for viewers, operators and admins. |
+| Rotate vault keys | [Local and AWS KMS providers](gateway/app/core/keys.py) wrap per-secret data keys. [Preview and rotate](docs/RUNBOOK.md#rotate-secrets) provider and SIEM rows without replacing the underlying secrets. |
+| Review policy drift | [Validate, plan and apply YAML bundles](docs/GITOPS.md) using the gateway CEL compiler. Deletion requires explicit pruning. |
+| Prepare a Linux host | The [single-VM Terraform blueprint](infra/terraform/README.md) prepares EC2 for production Compose and Caddy. Operators supply DNS, managed data services and secrets. |
+
+Existing deployments must upgrade through `0008_vault_keys`. Review the [release checklist](docs/RELEASE.md) before deploying or tagging.
 
 ## What v1 covers
 
@@ -188,7 +199,7 @@ On a host with Docker Compose, run the migration and demo seed steps on the host
 
 The [OpenAPI contract](docs/contracts/gateway-v1.yaml) defines request bodies, response schemas and errors. The native gateway also exposes [interactive API docs](http://127.0.0.1:8001/docs).
 
-For protected `/v1/` routes, send exactly one gateway credential using `Authorization: Bearer <gateway-key>` or `X-API-Key: <gateway-key>`. Admin routes require the authenticated `admin` role. The model routes reject raw provider keys as gateway credentials.
+For protected `/v1/` routes, send exactly one gateway credential using `Authorization: Bearer <gateway-key>` or `X-API-Key: <gateway-key>`. Admin routes also accept an OIDC bearer JWT and enforce per-route roles. The model routes reject raw provider keys as gateway credentials.
 
 | Access | Method and path | Result |
 | --- | --- | --- |
@@ -254,7 +265,7 @@ Policies can also inspect `stream`, `redaction_counts`, redacted `arguments` and
 
 ### Configure a provider
 
-1. Apply migrations and keep `MASTER_ENCRYPTION_KEY` stable. It must decode from URL-safe Base64 to 32 bytes. Replacing it without rewrapping existing data keys makes stored credentials unreadable.
+1. Apply migrations. For local wrapping, keep `MASTER_ENCRYPTION_KEY` stable. It must decode from URL-safe Base64 to 32 bytes. Follow the [rotation procedure](docs/RUNBOOK.md#rotate-secrets) to retain access to older keys.
 2. As a tenant admin, send `provider` (`openai` or `anthropic`), a write-only `api_key` and an optional non-secret `key_label` to `POST /v1/admin/providers`. Keep the provider key out of shell history, browser settings and logs. Use TLS outside loopback.
 3. Check `GET /v1/admin/providers` for the ID, final four characters and active status. Each tenant has one credential per provider. Repeating POST rotates the key and preserves disabled status. Use PATCH with `{"is_active":true}` to re-enable it.
 
@@ -295,7 +306,7 @@ Reported usage settles the reservation in microdollars. A rejected upstream requ
 | Property | Mechanism and source |
 | --- | --- |
 | Identity comes from the key | [Authentication](gateway/app/middleware/auth.py) resolves an active HMAC-SHA256 digest. The tool router checks tenant, actor and role. |
-| Tenant data stays scoped | PostgreSQL migrations enable and force RLS for [policies and events](gateway/alembic/versions/0001_initial_rls_and_audit.py), [active-key lookup](gateway/alembic/versions/0002_tenant_api_keys.py), [holds](gateway/alembic/versions/0003_hitl_approvals.py), [provider credentials](gateway/alembic/versions/0004_provider_vault.py), [anchor receipts](gateway/alembic/versions/0005_audit_chain_anchors.py) and [SIEM sinks](gateway/alembic/versions/0006_siem_sinks.py). [Tenant sessions](gateway/app/core/db.py) set transaction-local context. Provision `cordon_app` with `NOBYPASSRLS`. |
+| Tenant data stays scoped | PostgreSQL migrations enable and force RLS for [policies and events](gateway/alembic/versions/0001_initial_rls_and_audit.py), [active-key lookup](gateway/alembic/versions/0002_tenant_api_keys.py), [holds](gateway/alembic/versions/0003_hitl_approvals.py), [provider credentials](gateway/alembic/versions/0004_provider_vault.py), [anchor receipts](gateway/alembic/versions/0005_audit_chain_anchors.py), [SIEM sinks](gateway/alembic/versions/0006_siem_sinks.py) and [OIDC providers](gateway/alembic/versions/0007_oidc.py). [Tenant sessions](gateway/app/core/db.py) set transaction-local context. Provision `cordon_app` with `NOBYPASSRLS`. |
 | Deny overrides allow | [CEL](gateway/app/policy/engine.py) fails closed on errors or no match. [Redaction](gateway/app/pii/redactor.py) screens tool inputs and outputs. Model responses pass through unchanged. |
 | Replay binds one invocation | [HITL](gateway/app/hitl/service.py) compares SHA-256 over the canonical original context. [Row locks](gateway/app/hitl/repository.py) serialize approval consumption. |
 | Limits hold across workers | [Redis Lua](gateway/app/budget/enforcer.py) checks both limits and reserves requests and estimated spend atomically. |
@@ -423,7 +434,7 @@ Start from the latest `main` in [cordonplane-dev/cordonplane](https://github.com
 
 ## Future Enterprise V2
 
-Potential future work includes OIDC/SAML single sign-on, SCIM provisioning, multi-region high availability and commercial billing. These capabilities are outside v1.0.0.
+Canary model routing, SAML SSO, SCIM provisioning, multi-region high availability and commercial billing remain unbuilt.
 
 ## Co-creators
 
