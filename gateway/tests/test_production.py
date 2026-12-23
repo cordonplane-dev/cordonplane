@@ -36,6 +36,8 @@ def production(monkeypatch):
 @pytest.mark.parametrize(
     ("field", "value"),
     [
+        ("kms_provider","unknown"),
+        ("kms_provider","aws_kms"),
         ("cors_allowed_origins", ()),
         ("cors_allowed_origins", ("*",)),
         ("cors_allowed_origins", ("https://*.example",)),

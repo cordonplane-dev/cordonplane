@@ -47,7 +47,7 @@ async def local(monkeypatch):
         with engine.begin() as conn:
             conn.exec_driver_sql("""CREATE TABLE tenant_siem_sinks (
                 id UUIDTEXT PRIMARY KEY,tenant_id UUIDTEXT,name TEXT,endpoint_url TEXT,
-                encrypted_signing_secret BLOB,secret_last4 TEXT,is_active BOOLVAL,
+                encrypted_signing_secret BLOB,wrapped_dek BLOB,kek_id TEXT,kek_version TEXT,secret_last4 TEXT,is_active BOOLVAL,
                 last_delivery_status TEXT,last_delivery_at DATETIMEVAL,
                 created_at DATETIMEVAL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP
             )""")
@@ -119,12 +119,19 @@ async def test_crud_and_isolation(local, monkeypatch):
     ).status_code == 404
     assert (await api.post(path + "/test", headers=OTHER)).status_code == 404
     with engine.begin() as conn:
-        identity, envelope = conn.execute(
-            text("SELECT id,encrypted_signing_secret FROM tenant_siem_sinks")
-        ).one()
-        assert secret.encode() not in envelope
+        envelope = dict(
+            conn.execute(
+                text(
+                    "SELECT id,encrypted_signing_secret AS sealed,wrapped_dek,kek_id,kek_version FROM tenant_siem_sinks"
+                )
+            )
+            .mappings()
+            .one()
+        )
+        identity = envelope["id"]
+        assert secret.encode() not in envelope["sealed"]
         with pytest.raises(InvalidTag):
-            vault.unseal_bound(siem.binding(uuid4(), identity), envelope)
+            await vault.unseal_bound(siem.binding(uuid4(), identity), envelope)
     assert (
         await api.patch(
             path, headers=ADMIN, json={"endpoint_url": "https://192.168.1.1"}

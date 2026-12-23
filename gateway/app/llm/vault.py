@@ -1,11 +1,12 @@
 """One envelope per tenant and provider. Only fixed provider origins are routable."""
 
-import base64
 import os
 import re
-from typing import Literal
+from collections.abc import Mapping
+from typing import Any, Literal
 from uuid import UUID
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import HTTPException
 from pydantic import SecretStr
@@ -13,6 +14,7 @@ from sqlalchemy import text
 
 from app.core.config import get_settings
 from app.core.db import tenant_session
+from app.core.keys import Context, KeyProvider, active, local_keys, reader
 
 Provider = Literal["openai", "anthropic"]
 ORIGINS: dict[Provider, str] = {
@@ -21,40 +23,53 @@ ORIGINS: dict[Provider, str] = {
 }
 
 
-def master() -> AESGCM:
-    encoded = get_settings().master_encryption_key.get_secret_value()
-    key = base64.b64decode(
-        encoded + "=" * (-len(encoded) % 4), altchars=b"-_", validate=True
-    )
-    if len(key) != 32:
-        raise ValueError("Expected a 256-bit master key")
-    return AESGCM(key)
+def context(tenant: UUID, provider: Provider) -> Context:
+    return Context(tenant, "provider", provider)
 
 
-def context(tenant: UUID, provider: Provider) -> bytes:
-    return b"cordonplane/provider/v1/" + tenant.bytes + provider.encode()
-
-
-def seal(tenant: UUID, provider: Provider, secret: SecretStr) -> bytes:
-    return seal_bound(context(tenant, provider), secret)
-
-
-def seal_bound(aad: bytes, secret: SecretStr) -> bytes:
+async def seal_bound(
+    ctx: Context, secret: SecretStr, provider: KeyProvider | None = None
+) -> dict[str, object]:
+    key = provider or active(get_settings())
     dek = AESGCM.generate_key(bit_length=256)
-    wrap_nonce, nonce = os.urandom(12), os.urandom(12)
-    wrapped = master().encrypt(wrap_nonce, dek, aad)
-    value = AESGCM(dek).encrypt(nonce, secret.get_secret_value().encode(), aad)
-    return wrap_nonce + wrapped + nonce + value
+    nonce = os.urandom(12)
+    sealed = nonce + AESGCM(dek).encrypt(
+        nonce, secret.get_secret_value().encode(), ctx.aad()
+    )
+    return {
+        "sealed": sealed,
+        "wrapped_dek": await key.wrap_dek(dek, ctx),
+        "kek_id": key.kek_id,
+        "kek_version": key.kek_version,
+    }
 
 
-def unseal(tenant: UUID, provider: Provider, envelope: bytes) -> SecretStr:
-    return unseal_bound(context(tenant, provider), envelope)
-
-
-def unseal_bound(aad: bytes, envelope: bytes) -> SecretStr:
-    # v1: 12-byte nonce, wrapped 32-byte DEK + 16-byte tag, nonce, sealed value.
-    dek = master().decrypt(envelope[:12], envelope[12:60], aad)
-    value = AESGCM(dek).decrypt(envelope[60:72], envelope[72:], aad)
+async def unseal_bound(ctx: Context, row: Mapping[str, Any]) -> SecretStr:
+    cfg = get_settings()
+    encrypted = row["sealed"]
+    if (
+        row["wrapped_dek"] is None
+        and row["kek_id"] is None
+        and row["kek_version"] is None
+    ):
+        # v1 concatenates the 60-byte wrapped DEK and the encrypted payload.
+        for local in local_keys(cfg):
+            try:
+                dek = local.legacy_dek(encrypted, ctx)
+                break
+            except InvalidTag:
+                continue
+        else:
+            raise InvalidTag
+        encrypted = encrypted[60:]
+        aad = ctx.legacy()
+    else:
+        key = reader(cfg, row["kek_id"], row["kek_version"])
+        dek = await key.unwrap_dek(row["wrapped_dek"], ctx)
+        aad = ctx.aad()
+    if len(dek) != 32:
+        raise InvalidTag
+    value = AESGCM(dek).decrypt(encrypted[:12], encrypted[12:], aad)
     if not re.fullmatch(rb"[!-~]{12,1024}", value):
         raise ValueError("Invalid credential")
     return SecretStr(value.decode())
@@ -62,14 +77,15 @@ def unseal_bound(aad: bytes, envelope: bytes) -> SecretStr:
 
 async def credential(tenant: UUID, provider: Provider) -> SecretStr:
     async with tenant_session(tenant) as session:
-        value = await session.scalar(
+        result = await session.execute(
             text("""
-            SELECT encrypted_api_key FROM tenant_provider_credentials
+            SELECT encrypted_api_key AS sealed,wrapped_dek,kek_id,kek_version FROM tenant_provider_credentials
             WHERE tenant_id=:tenant AND provider=:provider AND is_active
-              AND key_nonce_or_version=1 AND upstream_base_url=:origin
+              AND key_nonce_or_version IN (1,2) AND upstream_base_url=:origin
         """),
             {"tenant": tenant, "provider": provider, "origin": ORIGINS[provider]},
         )
+        value = result.mappings().one_or_none()
     if value is None:
         raise HTTPException(404, "Provider not configured")
-    return unseal(tenant, provider, value)
+    return await unseal_bound(context(tenant, provider), dict(value))

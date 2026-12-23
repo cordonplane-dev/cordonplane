@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.hash_chain import canonical_json
 from app.core.db import tenant_session
+from app.core.keys import Context
 from app.core.public_http import PublicAddressTransport, public_address
 from app.llm.vault import unseal_bound
 
@@ -39,8 +40,8 @@ class Delivery(BaseModel):
     http_code: int | None
 
 
-def binding(tenant: UUID, identity: UUID) -> bytes:
-    return b"cordonplane/siem/v1/" + tenant.bytes + identity.bytes
+def binding(tenant: UUID, identity: UUID) -> Context:
+    return Context(tenant, "siem", str(identity))
 
 
 def endpoint(value: str) -> httpx.URL:
@@ -75,14 +76,8 @@ async def send(tenant: UUID, sink: dict[str, object], body: bytes) -> Delivery:
     status: Literal["failed", "timeout", "delivered"] = "failed"
     try:
         url = endpoint(str(sink["endpoint_url"]))
-        encrypted = sink["encrypted_signing_secret"]
-        if not isinstance(encrypted, bytes):
-            raise TypeError
-        key = (
-            unseal_bound(binding(tenant, identity), encrypted)
-            .get_secret_value()
-            .encode()
-        )
+        credential = await unseal_bound(binding(tenant, identity), sink)
+        key = credential.get_secret_value().encode()
         # TLS trust store initialization can involve synchronous disk I/O.
         transport = await asyncio.to_thread(PublicAddressTransport, trust_env=False)
         async with transport:
@@ -163,7 +158,7 @@ async def worker(queue: asyncio.Queue[Job]) -> None:
             async with tenant_session(tenant) as session:
                 rows = await session.execute(
                     text("""
-                  SELECT id,endpoint_url,encrypted_signing_secret,updated_at
+                  SELECT id,endpoint_url,encrypted_signing_secret AS sealed,wrapped_dek,kek_id,kek_version,updated_at
                   FROM tenant_siem_sinks WHERE tenant_id=:tenant AND is_active
                 """),
                     {"tenant": tenant},

@@ -1,5 +1,6 @@
 import base64
 import ipaddress
+import json
 import re
 import shlex
 from functools import lru_cache
@@ -109,7 +110,16 @@ class Settings(CorsSettings):
     database_admin_url: SecretStr
     redis_url: SecretStr
     redis_key_prefix: str = Field(min_length=1)
-    master_encryption_key: SecretStr
+    master_encryption_key: SecretStr = SecretStr("")
+    master_encryption_keys_previous: SecretStr = SecretStr("")
+    kms_provider: Literal["local_env", "aws_kms"] = "local_env"
+    aws_kms_key_id: str = ""
+    aws_region: str = ""
+    aws_kms_endpoint: str = ""
+    aws_kms_previous_key_ids: str = ""
+    aws_access_key_id: SecretStr = SecretStr("")
+    aws_secret_access_key: SecretStr = SecretStr("")
+    aws_session_token: SecretStr = SecretStr("")
     hmac_signing_secret: SecretStr
     pii_spacy_model: str = Field(...)
     hitl_threshold_usd: float = Field(default=10, ge=0, allow_inf_nan=False)
@@ -129,6 +139,63 @@ class Settings(CorsSettings):
     llm_max_tokens: int = Field(default=4096, ge=1, le=65536)
     requests_per_minute: int = Field(default=60, ge=1, le=1_000_000_000)
     daily_budget_usd: float = Field(default=100, ge=0, le=1_000_000_000)
+
+    @model_validator(mode="after")
+    def kms_settings(self) -> Self:
+        if self.kms_provider == "local_env" and not self.master_encryption_key:
+            raise ValueError("Missing local master key")
+        if self.kms_provider == "aws_kms" or self.aws_kms_previous_key_ids:
+            ids = (
+                self.aws_kms_previous_key_ids.split(",")
+                if self.aws_kms_previous_key_ids
+                else []
+            )
+            if self.kms_provider == "aws_kms":
+                ids.append(self.aws_kms_key_id)
+            if not all(
+                re.fullmatch(
+                    r"(?:arn:[a-z0-9-]+:kms:[a-z0-9-]+:[0-9]{12}:key/)?[A-Za-z0-9-]+",
+                    k.strip(),
+                )
+                for k in ids
+            ):
+                raise ValueError("Use immutable KMS key IDs or key ARNs")
+            if (
+                not re.fullmatch(r"[a-z0-9-]+", self.aws_region)
+                or not self.aws_access_key_id.get_secret_value().strip()
+                or not self.aws_secret_access_key.get_secret_value().strip()
+            ):
+                raise ValueError("Missing AWS region or credentials")
+            if self.aws_kms_endpoint:
+                check_origin(self.aws_kms_endpoint, self.allow_private_upstreams)
+                if not self.aws_kms_endpoint.startswith("https://"):
+                    raise ValueError("KMS requires HTTPS")
+        for previous in self.previous_keys():
+            if self.production and strong_key(previous, master=True) == strong_key(
+                self.hmac_signing_secret, master=False
+            ):
+                raise ValueError("Keys must be independent")
+        return self
+
+    def previous_keys(self) -> list[SecretStr]:
+        raw = self.master_encryption_keys_previous.get_secret_value().strip()
+        if not raw:
+            return []
+        try:
+            values = (
+                list(json.loads(raw).values())
+                if raw.startswith("{")
+                else raw.split(",")
+            )
+            if (
+                not values
+                or len(values) > 32
+                or not all(isinstance(v, str) and v.strip() for v in values)
+            ):
+                raise ValueError
+            return [SecretStr(v.strip()) for v in values]
+        except (ValueError, AttributeError, RecursionError):
+            raise ValueError("Invalid previous key list") from None
 
     @model_validator(mode="after")
     def anchor_settings(self) -> Self:
@@ -171,8 +238,10 @@ class Settings(CorsSettings):
             raise ValueError("MCP upstream missing from allowlist")
         for origin in self.mcp_allowlist:
             check_origin(origin, self.allow_private_upstreams)
-        if strong_key(self.master_encryption_key, master=True) == strong_key(
-            self.hmac_signing_secret, master=False
+        signing = strong_key(self.hmac_signing_secret, master=False)
+        if (
+            self.master_encryption_key
+            and strong_key(self.master_encryption_key, master=True) == signing
         ):
             raise ValueError("Keys must be independent")
         for connection in (self.database_url, self.database_admin_url):

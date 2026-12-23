@@ -97,7 +97,22 @@ The same secret drives [API key lookup](../gateway/app/middleware/auth.py), [aud
 
 ### MASTER_ENCRYPTION_KEY
 
-The [provider vault](../gateway/app/llm/vault.py) uses this key to wrap data keys for provider credentials and SIEM signing secrets. Replacing it alone makes existing envelopes unreadable. Before rotation, inventory credentials and backups, pause writes and rehearse a controlled rewrap or re-provisioning of both kinds of credentials on a copy. There is no automatic rewrap command. Verify provider access and receiver signatures before retiring the old key and preserve the matching key version for protected backups. See the [deployment checklist](DEPLOYMENT.md).
+Each [vault](../gateway/app/llm/vault.py) write uses a new AES-256-GCM data key. The active local or AWS key wraps the data key. The [rotation CLI](../scripts/rotate_vault_keys.py) re-encrypts provider and SIEM rows without changing the provider token or webhook signing secret.
+
+**One-time upgrade.** From the root run `uv run --directory gateway alembic upgrade head`. Keep the original master key available. Drain old binaries before enabling v2 writes. Old binaries cannot read split envelopes. Use a blue-green cutover or briefly suspend vault writes during this first deployment.
+
+**Rolling rotation on v2**
+
+1. Back up both tables and retain the corresponding keys. Preload the new key for reading on every replica while the old key still handles writes. For local keys, use `MASTER_ENCRYPTION_KEYS_PREVIOUS` with comma-separated URL-safe Base64 keys or a JSON object of label to Base64 value. Each key must contain 32 random bytes. Labels are informational. Restart replicas in batches to reload settings.
+2. Switch writers to the new `MASTER_ENCRYPTION_KEY` with the old one in the previous list. Keep both readable throughout rollout. For AWS, use `KMS_PROVIDER=aws_kms`, an immutable symmetric key ID or key ARN in `AWS_KMS_KEY_ID`, and `AWS_REGION`. Supply `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, for temporary credentials, `AWS_SESSION_TOKEN` through secure configuration. Grant Encrypt and Decrypt on the active key and Decrypt on previous keys. Preload additional same-region IDs in `AWS_KMS_PREVIOUS_KEY_IDS` separated by commas. Keep local keys for legacy reads. Only override `AWS_KMS_ENDPOINT` with a trusted HTTPS origin without a trailing slash. Private endpoints require explicit `ALLOW_PRIVATE_UPSTREAMS=true`.
+3. Once all writers have switched, run the following from the repository root. Dry run counts metadata mismatches without decryption or KMS calls. The displayed version is a fingerprint of the local key or immutable AWS key identifier. Automatic AWS key-material rotation leaves this identifier unchanged. Optionally add `--tenant-id UUID` to scope either command and `--target-kek-version VERSION` to abort on a configuration mismatch.
+
+   ```sh
+   uv run --directory gateway python ../scripts/rotate_vault_keys.py --dry-run
+   uv run --directory gateway python ../scripts/rotate_vault_keys.py
+   ```
+
+4. Each row is locked, written and decrypted for comparison within its own transaction. Failed rows roll back and the command exits nonzero. Restore missing read keys or permissions and retry. Confirm zero planned and failed rows, verify provider access and a signed delivery, then remove retired read keys from the running fleet. Keep recovery keys for retained backups. To roll back a key change, retain both read keys, restore the previous writer and rerun rotation. This procedure does not rotate the HMAC signing secret.
 
 ## Publish audit checkpoints
 
@@ -153,7 +168,7 @@ Open **Audit Log > SIEM Webhooks** or use the [admin routes](../gateway/app/admi
 | Symptom | Next check |
 | --- | --- |
 | HTTP 422 while configuring | Check name, secret format and URL. All resolved addresses must be public. Check for private DNS answers and blocked metadata addresses. |
-| `failed` | Check the exact destination, certificate, receiver logs, signature and clock. Redirects are never followed. Confirm the master key can unwrap this sink. |
+| `failed` | Check the exact destination, certificate, receiver logs, signature and clock. Redirects are never followed. Confirm the configured key provider can unwrap this sink. |
 | `timeout` | Each outbound HTTP attempt has a two-second deadline. Acknowledge promptly after durable receipt. Transport errors, timeouts, HTTP 408, 429 and server errors can trigger two retries with 100 and 200 ms backoff. |
 | Missing or stale events | Check active status, gateway restarts and queue warnings. Look for delayed or reordered events before declaring a gap. The status field records only the latest delivery result per sink. |
 
