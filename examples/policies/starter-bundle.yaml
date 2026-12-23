@@ -1,0 +1,29 @@
+apiVersion: cordonplane.dev/v1
+kind: PolicyBundle
+metadata:
+  name: sandbox
+policies:
+  - name: deny-destructive-sql
+    description: Block destructive SQL and every query outside the exact demo read.
+    priority: 10
+    effect: deny
+    expression: >-
+      tool_name == "run_readonly_sql" &&
+      (!has(arguments.query) || arguments.query != "SELECT * FROM customers")
+    enabled: true
+  - name: allow-safe-read
+    description: Permit the sandbox customer query for readers.
+    priority: 20
+    effect: allow
+    expression: >-
+      actor_role == "reader" && tool_name == "run_readonly_sql" &&
+      has(arguments.query) && arguments.query == "SELECT * FROM customers"
+    enabled: true
+  - name: review-external-webhook
+    description: Permit one demo destination subject to the gateway's mandatory HITL hold.
+    priority: 30
+    effect: allow
+    expression: >-
+      actor_role == "reader" && tool_name == "send_external_webhook" &&
+      has(arguments.url) && arguments.url == "https://example.invalid/hook"
+    enabled: true
