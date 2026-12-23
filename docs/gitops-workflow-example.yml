@@ -1,0 +1,47 @@
+name: CordonPlane policies
+"on":
+  pull_request:
+    branches: [main]
+    paths: ["examples/policies/**"]
+  push:
+    branches: [main]
+    paths: ["examples/policies/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  policies:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: policy-sync-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      # Run trusted tooling, treating the proposed bundle only as data.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: proposed
+          sparse-checkout: examples/policies
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          python-version: "3.12.12"
+      - run: uv sync --directory gateway --locked
+      - name: Validate
+        run: uv run --locked --directory gateway python ../scripts/policy_sync.py validate ../proposed/examples/policies
+      - name: Plan with a read-only viewer token
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          CORDONPLANE_URL: ${{ secrets.CORDONPLANE_URL }}
+          CORDONPLANE_OIDC_TOKEN: ${{ secrets.CORDONPLANE_VIEWER_TOKEN }}
+        run: uv run --locked --directory gateway python ../scripts/policy_sync.py plan ../proposed/examples/policies --json
+      - name: Apply on main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          CORDONPLANE_URL: ${{ secrets.CORDONPLANE_URL }}
+          CORDONPLANE_ADMIN_KEY: ${{ secrets.CORDONPLANE_ADMIN_KEY }}
+        run: uv run --locked --directory gateway python ../scripts/policy_sync.py apply ../proposed/examples/policies --fail-fast
