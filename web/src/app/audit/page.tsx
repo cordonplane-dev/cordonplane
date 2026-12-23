@@ -169,10 +169,10 @@ function Audit({ admin }: { admin: Admin }) {
           <button title="Download the visible sequence range" disabled={busy || !rows?.length} onClick={download}>
             {exporting ? "Exporting..." : "Export NDJSON"}
           </button>
-          <button disabled={busy} onClick={anchor}>
+          <button disabled={admin.role !== "admin" || busy} onClick={anchor}>
             {anchoring ? "Anchoring…" : "Anchor Chain Head"}
           </button>
-          <button className="primary" disabled={busy} onClick={verify}>
+          <button className="primary" disabled={admin.role !== "admin" || busy} onClick={verify}>
             <ShieldCheck size={18} />
             {verifying ? "Verifying…" : "Verify Hash Chain"}
           </button>

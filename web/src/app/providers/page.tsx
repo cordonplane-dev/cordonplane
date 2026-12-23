@@ -100,7 +100,7 @@ function CredentialDialog({
       close={dismiss}
     >
       <form autoComplete="off" onSubmit={submit}>
-        <fieldset disabled={busy} className="grid gap-4 min-w-0">
+        <fieldset disabled={admin.role !== "admin" || busy} className="grid gap-4 min-w-0">
           {row ? (
             <p className="break-all">
               {providerNames[row.provider]} · {row.key_label} ·{" "}
@@ -186,7 +186,7 @@ function CredentialDialog({
           <button type="button" disabled={busy} onClick={dismiss}>
             Cancel
           </button>
-          <button disabled={busy} className={removing ? "danger" : "primary"}>
+          <button disabled={admin.role !== "admin" || busy} className={removing ? "danger" : "primary"}>
             {busy
               ? "Working…"
               : removing
@@ -240,7 +240,7 @@ function Vault({ admin }: { admin: Admin }) {
           </button>
           <button
             className="primary"
-            disabled={!list.rows || !!updating}
+            disabled={admin.role !== "admin" || !list.rows || !!updating}
             onClick={() => setAction({ type: "add" })}
           >
             <Plus size={17} />
@@ -294,7 +294,7 @@ function Vault({ admin }: { admin: Admin }) {
                   <td>
                     <div className="flex items-center gap-2">
                       <button
-                        disabled={!!updating}
+                        disabled={admin.role !== "admin" || !!updating}
                         role="switch"
                         aria-label={providerNames[row.provider] + " active"}
                         aria-checked={row.is_active}
@@ -323,7 +323,7 @@ function Vault({ admin }: { admin: Admin }) {
                   <td>
                     <div className="flex gap-2">
                       <button
-                        disabled={!!updating}
+                        disabled={admin.role !== "admin" || !!updating}
                         onClick={() => setAction({ type: "rotate", row })}
                       >
                         <RotateCw size={14} />
@@ -331,7 +331,7 @@ function Vault({ admin }: { admin: Admin }) {
                       </button>
                       <button
                         className="icon"
-                        disabled={!!updating}
+                        disabled={admin.role !== "admin" || !!updating}
                         aria-label={
                           "Delete " + providerNames[row.provider] + " key"
                         }

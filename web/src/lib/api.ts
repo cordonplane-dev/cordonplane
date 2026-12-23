@@ -415,6 +415,13 @@ export type Sink = {
   updated_at: string;
 };
 
+export type Identity = {
+  tenant_id: string;
+  role: "admin" | "operator" | "viewer";
+  actor_type: "api_key" | "oidc";
+  actor_sub: string;
+};
+
 export function adminClient(key: string) {
   function send<T>(path: string, method = "GET", body?: unknown) {
     return request<T>("/v1/admin/" + path, {
@@ -431,6 +438,7 @@ export function adminClient(key: string) {
     });
   }
   return {
+    me: () => send<Identity>("me"),
     providers: () => send<ProviderView[]>("providers"),
     saveProvider: (input: ProviderInput) =>
       send<ProviderView>("providers", "POST", input),
@@ -487,4 +495,4 @@ export function adminClient(key: string) {
   };
 }
 
-export type Admin = ReturnType<typeof adminClient>;
+export type Admin = ReturnType<typeof adminClient> & Pick<Identity, "role">;

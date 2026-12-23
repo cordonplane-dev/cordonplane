@@ -15,10 +15,24 @@ from app.audit.hash_chain import (
 from app.audit.siem import schedule
 from app.core.config import get_settings
 from app.core.db import tenant_session
+from app.middleware.auth import Principal, admin_actor
 
 AuditDecision = Literal[
     "allow", "deny", "upstream_error", "hitl_hold", "hitl_approve", "hitl_reject"
 ]
+
+
+async def mutation(
+    session: AsyncSession, admin: Principal, action: str, identity: UUID
+) -> None:
+    await write_event(
+        session,
+        admin.tenant_id,
+        actor_id=admin.actor_id,
+        tool_name=action,
+        decision="allow",
+        payload={"id": identity},
+    )
 
 
 async def append_audit_event(
@@ -81,6 +95,13 @@ async def write_event(
         "prev_hash": head.event_hash if head else GENESIS_HASH,
         "created_at": datetime.now(UTC),
     }
+    actor = admin_actor.get()
+    if actor and actor.tenant_id == tenant_id and actor.actor_id == actor_id:
+        event.update(
+            actor_sub=actor.actor_id,
+            actor_type=actor.actor_type,
+            actor_role=actor.actor_role,
+        )
     if record_usage:
         event["llm_usage"] = payload
     event["event_hash"] = event_hash(event, secret)
@@ -88,12 +109,15 @@ async def write_event(
         text("""
         INSERT INTO audit_events
             (id, tenant_id, seq, actor_id, tool_name, decision, payload_sha256,
-             prev_hash, event_hash, created_at, llm_usage)
+             prev_hash, event_hash, created_at, llm_usage, actor_sub, actor_type, actor_role)
         VALUES (:id, :tenant_id, :seq, :actor_id, :tool_name, :decision, :payload_sha256,
-                :prev_hash, :event_hash, :created_at, CAST(:llm_usage AS jsonb))
+                :prev_hash, :event_hash, :created_at, CAST(:llm_usage AS jsonb),:actor_sub,:actor_type,:actor_role)
         RETURNING *
     """),
         {
+            "actor_sub": None,
+            "actor_type": None,
+            "actor_role": None,
             **event,
             "llm_usage": canonical_json(payload).decode() if record_usage else None,
         },

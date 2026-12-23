@@ -9,7 +9,7 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 from app.admin import router as admin
@@ -30,6 +30,9 @@ USER = {"X-API-Key": "fixture-reader"}
 INVOKE = "/v1/mcp/invoke"
 
 SCHEMA = """
+CREATE TABLE tenant_oidc_providers(id UUIDTEXT PRIMARY KEY,tenant_id UUIDTEXT,issuer_url TEXT,
+    audience TEXT,jwks_uri TEXT,role_claim TEXT,role_mapping_json JSONVAL,is_active BOOLVAL,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,UNIQUE(tenant_id,issuer_url));
 CREATE TABLE tenants(id UUIDTEXT PRIMARY KEY,status TEXT);
 CREATE TABLE audit_chain_anchors(id UUIDTEXT PRIMARY KEY,tenant_id UUIDTEXT,anchored_seq INTEGER,
     chain_head_hash TEXT,checkpoint_signature TEXT,storage_backend TEXT,external_ref TEXT,
@@ -39,7 +42,7 @@ CREATE TABLE policies(id UUIDTEXT PRIMARY KEY,tenant_id UUIDTEXT,name TEXT,cel_e
     effect TEXT,priority INTEGER,enabled BOOLVAL);
 CREATE TABLE audit_events(id UUIDTEXT PRIMARY KEY,tenant_id UUIDTEXT,seq INTEGER,actor_id TEXT,
     tool_name TEXT,decision TEXT,payload_sha256 TEXT,prev_hash TEXT,event_hash TEXT,
-    created_at DATETIMEVAL,llm_usage JSONVAL,UNIQUE(tenant_id,seq));
+    created_at DATETIMEVAL,llm_usage JSONVAL,actor_sub TEXT,actor_type TEXT,actor_role TEXT,UNIQUE(tenant_id,seq));
 CREATE TABLE hitl_approvals(id UUIDTEXT PRIMARY KEY,tenant_id UUIDTEXT,request_id TEXT,
     actor_id TEXT,tool_name TEXT,payload_sha256 TEXT,arguments_redacted JSONVAL,reason TEXT,
     status TEXT DEFAULT 'pending',reviewed_by TEXT,review_note TEXT,expires_at DATETIMEVAL,
@@ -71,6 +74,7 @@ class LocalSessions:
                 sql = (
                     str(statement)
                     .replace(" FOR UPDATE", "")
+                    .replace("CAST(:mapping AS jsonb)", ":mapping")
                     .replace("CAST(:llm_usage AS jsonb)", ":llm_usage")
                     .replace(
                         "CAST(:arguments_redacted AS jsonb)", ":arguments_redacted"
@@ -234,9 +238,16 @@ async def seed_policies(api, index=0):
             "deny",
         ),
     ]:
-        response = await api.post(
-            "/v1/admin/policies",
-            headers=fixture_headers(index, "admin"),
-            json={"name": name, "cel_expression": expression, "effect": effect},
-        )
-        response.raise_for_status()
+        # Seed outside the admin API so setup audit events don't skew burst counts.
+        async with db.tenant_session(UUID(int=index + 1)) as session:
+            await session.execute(
+                text("""INSERT INTO policies (id,tenant_id,name,cel_expression,effect,priority,enabled)
+                        VALUES (:id,:tenant,:name,:expression,:effect,100,true)"""),
+                {
+                    "id": uuid4(),
+                    "tenant": UUID(int=index + 1),
+                    "name": name,
+                    "expression": expression,
+                    "effect": effect,
+                },
+            )

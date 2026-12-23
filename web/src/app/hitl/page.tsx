@@ -170,7 +170,7 @@ function Queue({ admin }: { admin: Admin }) {
                             aria-label={"Review note for " + hold.request_id}
                             placeholder="Optional review note"
                             value={notes[hold.id] ?? ""}
-                            disabled={saving}
+                            disabled={admin.role === "viewer" || saving}
                             onChange={(e) =>
                               setNotes({ ...notes, [hold.id]: e.target.value })
                             }
@@ -178,7 +178,7 @@ function Queue({ admin }: { admin: Admin }) {
                           <div className="flex gap-2 mt-2">
                             <button
                               className="primary"
-                              disabled={saving}
+                              disabled={admin.role === "viewer" || saving}
                               onClick={() => review(hold.id, "approve")}
                             >
                               <Check size={15} />
@@ -186,7 +186,7 @@ function Queue({ admin }: { admin: Admin }) {
                             </button>
                             <button
                               className="danger"
-                              disabled={saving}
+                              disabled={admin.role === "viewer" || saving}
                               onClick={() => review(hold.id, "reject")}
                             >
                               <X size={15} />

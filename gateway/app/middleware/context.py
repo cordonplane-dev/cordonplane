@@ -2,8 +2,9 @@ from fastapi import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.auth.oidc import UnmappedRole, authenticate_jwt
 from app.core.telemetry import current, span
-from app.middleware.auth import authenticate
+from app.middleware.auth import admin_actor, authenticate
 
 
 class RequestContext:
@@ -25,6 +26,7 @@ class RequestContext:
                 started = True
             await send(message)
 
+        token = None
         try:
             if request.url.path.startswith("/v1/admin/") or (
                 request.method == "POST"
@@ -48,6 +50,14 @@ class RequestContext:
                         if raw_provider_key
                         else await authenticate(request.headers)
                     )
+                    if principal is None and request.url.path.startswith("/v1/admin/"):
+                        try:
+                            principal = await authenticate_jwt(request.headers)
+                        except UnmappedRole:
+                            await JSONResponse(
+                                {"detail": "No mapped role"}, status_code=403
+                            )(scope, receive, respond)
+                            return
                 if principal is None:
                     await JSONResponse(
                         {"detail": "Unauthorized"},
@@ -57,6 +67,8 @@ class RequestContext:
                         },
                     )(scope, receive, respond)
                     return
+                if request.url.path.startswith("/v1/admin/"):
+                    token = admin_actor.set(principal)
                 request.state.principal = principal
                 if obs := current.get():
                     obs.tenant_id = str(principal.tenant_id)
@@ -67,3 +79,6 @@ class RequestContext:
             await JSONResponse({"detail": "Gateway unavailable"}, status_code=503)(
                 scope, receive, send
             )
+        finally:
+            if token is not None:
+                admin_actor.reset(token)

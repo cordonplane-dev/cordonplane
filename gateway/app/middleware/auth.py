@@ -1,5 +1,6 @@
 import hmac
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -15,7 +16,10 @@ class Principal:
     tenant_id: UUID
     actor_id: str
     actor_role: str
+    actor_type: str = "api_key"
 
+
+admin_actor: ContextVar[Principal | None] = ContextVar("admin_actor",default=None)
 
 def key_digest(token: str) -> str:
     secret = get_settings().hmac_signing_secret.get_secret_value().encode()

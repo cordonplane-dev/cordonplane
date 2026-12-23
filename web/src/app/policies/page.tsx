@@ -112,7 +112,7 @@ function CreatePolicy({
           <button type="button" disabled={busy} onClick={close}>
             Cancel
           </button>
-          <button className="primary" disabled={busy}>
+          <button className="primary" disabled={admin.role !== "admin" || busy}>
             {busy ? "Creating…" : "Create policy"}
           </button>
         </div>
@@ -186,7 +186,7 @@ function PolicyList({ admin }: { admin: Admin }) {
           </button>
           <button
             className="primary"
-            disabled={busy || loading}
+            disabled={admin.role !== "admin" || busy || loading}
             onClick={() => setCreating(true)}
           >
             <Plus size={17} />
@@ -238,7 +238,7 @@ function PolicyList({ admin }: { admin: Admin }) {
                       role="switch"
                       aria-label={"Enable " + rule.name}
                       aria-checked={rule.enabled}
-                      disabled={busy}
+                      disabled={admin.role !== "admin" || busy}
                       onClick={() => update(rule, "toggle")}
                     >
                       <span />
@@ -247,7 +247,7 @@ function PolicyList({ admin }: { admin: Admin }) {
                   <td>
                     <button
                       className="icon"
-                      disabled={busy}
+                      disabled={admin.role !== "admin" || busy}
                       aria-label={"Delete " + rule.name}
                       onClick={() => setDeleting(rule)}
                     >
@@ -291,7 +291,7 @@ function PolicyList({ admin }: { admin: Admin }) {
             </button>
             <button
               className="danger"
-              disabled={busy}
+              disabled={admin.role !== "admin" || busy}
               onClick={() => update(deleting, "delete")}
             >
               {busy ? "Deleting…" : "Delete policy"}

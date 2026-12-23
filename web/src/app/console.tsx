@@ -78,6 +78,7 @@ function Connection({
   change: (client: Admin | null) => void;
   close: () => void;
 }) {
+  const [oidc, setOidc] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const active = useRef(true);
@@ -93,7 +94,7 @@ function Connection({
       {admin ? (
         <>
           <p>
-            Disconnecting clears the admin key and tenant data from this
+            Disconnecting clears the credential and tenant data from this
             console.
           </p>
           <div className="actions">
@@ -115,18 +116,31 @@ function Connection({
             setBusy(true);
             setError("");
             try {
-              const policies = await client.policies();
-              if (!Array.isArray(policies)) throw new Error("Invalid response");
-              if (active.current) change(client);
+              const identity = await client.me();
+              if (identity.actor_type !== (oidc ? "oidc" : "api_key") ||
+                  !["viewer", "operator", "admin"].includes(identity.role)) {
+                throw new Error("Check the selected sign-in method.");
+              }
+              if (active.current) change({ ...client, role: identity.role });
             } catch (err) {
               setError(messageFor(err));
               setBusy(false);
             }
           }}
         >
+          <div className="actions mb-4" role="group" aria-label="Sign-in method">
+            {["Admin API key", "OIDC Bearer Token"].map((label, index) => (
+              <button key={label} type="button" disabled={busy}
+                aria-pressed={oidc === Boolean(index)}
+                className={oidc === Boolean(index) ? "primary" : ""}
+                onClick={() => { setOidc(Boolean(index)); setError(""); }}>
+                {label}
+              </button>
+            ))}
+          </div>
           <label>
-            Admin API key
-            <input
+            {oidc ? "JWT with tenant_id claim" : "Admin API key"}
+            <input key={String(oidc)}
               name="credential"
               type="password"
               required
@@ -206,6 +220,7 @@ export function Console({ children }: { children: React.ReactNode }) {
                   : "Gateway offline"
                 : "Checking gateway"}
             </span>
+            {admin && <span className="rounded border px-2 py-1 text-xs font-semibold uppercase">{admin.role}</span>}
             <button className={admin ? "" : "primary"} onClick={connect}>
               {admin ? <LogOut size={16} /> : <KeyRound size={16} />}
               {admin ? "Disconnect" : "Connect admin"}

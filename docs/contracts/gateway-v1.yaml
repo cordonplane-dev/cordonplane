@@ -2,6 +2,13 @@ openapi: 3.1.0
 info:
   title: CordonPlane Gateway
   version: 1.0.0
+  description: |
+    Admin endpoints accept the tenant admin API key or a Bearer JWT with
+    RS256/ES256, kid, canonical tenant_id UUID, iss, aud, sub, exp and nbf
+    (30 seconds of clock tolerance). Only use issuer-controlled tenant and role
+    claims. A string or list maps to the highest configured role. Unmapped
+    users receive 403. Viewers can read all admin GETs except OIDC configuration.
+    Operators can also approve or reject holds. Other operations require admin.
 paths:
   /metrics:
     get:
@@ -111,7 +118,7 @@ paths:
         '401':
           description: Authentication required.
         '403':
-          description: Administrator role required.
+          description: Insufficient privileges for this operation.
         '503':
           description: Dependency unavailable.
       security:
@@ -138,7 +145,7 @@ paths:
         '401':
           description: Authentication required.
         '403':
-          description: Administrator role required.
+          description: Insufficient privileges for this operation.
         '503':
           description: Dependency unavailable.
       security:
@@ -174,7 +181,7 @@ paths:
         '401':
           description: Authentication required.
         '403':
-          description: Administrator role required.
+          description: Insufficient privileges for this operation.
         '503':
           description: Dependency unavailable.
         '404':
@@ -201,7 +208,7 @@ paths:
         '401':
           description: Authentication required.
         '403':
-          description: Administrator role required.
+          description: Insufficient privileges for this operation.
         '503':
           description: Dependency unavailable.
         '404':
@@ -246,7 +253,7 @@ paths:
         '401':
           description: Authentication required.
         '403':
-          description: Administrator role required.
+          description: Insufficient privileges for this operation.
         '503':
           description: Dependency unavailable.
       security:
@@ -268,7 +275,7 @@ paths:
         '401':
           description: Authentication required.
         '403':
-          description: Administrator role required.
+          description: Insufficient privileges for this operation.
         '503':
           description: Dependency unavailable.
       security:
@@ -311,7 +318,7 @@ paths:
         '401':
           description: Authentication required.
         '403':
-          description: Administrator role required.
+          description: Insufficient privileges for this operation.
         '503':
           description: Dependency unavailable.
       security:
@@ -332,7 +339,7 @@ paths:
         '401':
           description: Authentication required.
         '403':
-          description: Administrator role required.
+          description: Insufficient privileges for this operation.
         '503':
           description: Dependency unavailable.
       security:
@@ -372,7 +379,7 @@ paths:
         '401':
           description: Authentication required.
         '403':
-          description: Administrator role required.
+          description: Insufficient privileges for this operation.
         '503':
           description: Dependency unavailable.
       security:
@@ -410,7 +417,7 @@ paths:
         '401':
           description: Authentication required.
         '403':
-          description: Administrator role required.
+          description: Insufficient privileges for this operation.
         '503':
           description: Dependency unavailable.
         '409':
@@ -450,7 +457,7 @@ paths:
         '401':
           description: Authentication required.
         '403':
-          description: Administrator role required.
+          description: Insufficient privileges for this operation.
         '503':
           description: Dependency unavailable.
         '409':
@@ -481,7 +488,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/GatewayError'
         '403':
-          description: Administrator role required.
+          description: Insufficient privileges for this operation.
           content:
             application/json:
               schema:
@@ -532,7 +539,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/GatewayError'
         '403':
-          description: Administrator role required.
+          description: Insufficient privileges for this operation.
           content:
             application/json:
               schema:
@@ -586,7 +593,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/GatewayError'
         '403':
-          description: Administrator role required.
+          description: Insufficient privileges for this operation.
           content:
             application/json:
               schema:
@@ -635,7 +642,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/GatewayError'
         '403':
-          description: Administrator role required.
+          description: Insufficient privileges for this operation.
           content:
             application/json:
               schema:
@@ -1100,6 +1107,218 @@ paths:
       security:
       - BearerAuth: []
       - ApiKeyAuth: []
+  /v1/admin/me:
+    get:
+      tags:
+      - Administration
+      summary: Me
+      operationId: me_v1_admin_me_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Identity'
+        '401':
+          description: Invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '403':
+          description: Insufficient privileges
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      description: Any mapped role or admin API key.
+  /v1/admin/oidc:
+    get:
+      tags:
+      - Administration
+      summary: Providers
+      operationId: providers_v1_admin_oidc_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/OIDCProvider'
+                type: array
+                title: Response Providers V1 Admin Oidc Get
+        '401':
+          description: Invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '403':
+          description: Insufficient privileges
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      description: Admin only. Configure trusted public HTTPS endpoints and issuer-controlled claims.
+    post:
+      tags:
+      - Administration
+      summary: Create Provider
+      operationId: create_provider_v1_admin_oidc_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OIDCInput'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OIDCProvider'
+        '422':
+          description: Invalid configuration or endpoint
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '401':
+          description: Invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '403':
+          description: Insufficient privileges
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '409':
+          description: Duplicate issuer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      description: Admin only. Configure trusted public HTTPS endpoints and issuer-controlled claims.
+  /v1/admin/oidc/{id}:
+    patch:
+      tags:
+      - Administration
+      summary: Update Provider
+      operationId: update_provider_v1_admin_oidc__id__patch
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OIDCPatch'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OIDCProvider'
+        '422':
+          description: Invalid configuration or endpoint
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '401':
+          description: Invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '403':
+          description: Insufficient privileges
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '404':
+          description: Provider not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '409':
+          description: Duplicate issuer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      description: Admin only. Configure trusted public HTTPS endpoints and issuer-controlled claims.
+    delete:
+      tags:
+      - Administration
+      summary: Delete Provider
+      operationId: delete_provider_v1_admin_oidc__id__delete
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Id
+      responses:
+        '204':
+          description: Successful Response
+        '422':
+          description: Invalid configuration or endpoint
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '401':
+          description: Invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '403':
+          description: Insufficient privileges
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+        '404':
+          description: Provider not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+      security:
+      - BearerAuth: []
+      - ApiKeyAuth: []
+      description: Admin only. Configure trusted public HTTPS endpoints and issuer-controlled claims.
 components:
   securitySchemes:
     MetricsBearer: {type: http, scheme: bearer}
@@ -1205,6 +1424,9 @@ components:
           $ref: '#/components/schemas/LLMUsage'
         seq: { type: integer, minimum: 1 }
         actor_id: { type: string }
+        actor_sub: { type: [string, 'null'] }
+        actor_type: { type: [string, 'null'] }
+        actor_role: { type: [string, 'null'] }
         tool_name: { type: string }
         decision: { type: string, enum: [allow, deny, hitl_hold, hitl_approve, hitl_reject, upstream_error] }
         payload_sha256:
@@ -1915,3 +2137,199 @@ components:
       - prev_hash
       title: ExportEvent
       type: object
+    Identity:
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+          title: Tenant Id
+        role:
+          type: string
+          enum:
+          - viewer
+          - operator
+          - admin
+          title: Role
+        actor_type:
+          type: string
+          title: Actor Type
+        actor_sub:
+          type: string
+          title: Actor Sub
+      type: object
+      required:
+      - tenant_id
+      - role
+      - actor_type
+      - actor_sub
+      title: Identity
+    OIDCInput:
+      properties:
+        issuer_url:
+          type: string
+          maxLength: 2048
+          pattern: ^https://
+          title: Issuer Url
+        audience:
+          type: string
+          maxLength: 255
+          minLength: 1
+          pattern: ^\S+$
+          title: Audience
+        jwks_uri:
+          type: string
+          maxLength: 2048
+          pattern: ^https://
+          title: Jwks Uri
+        role_claim:
+          type: string
+          maxLength: 255
+          minLength: 1
+          pattern: ^\S+$
+          title: Role Claim
+        role_mapping_json:
+          patternProperties:
+            ^\S+$:
+              type: string
+              enum:
+              - viewer
+              - operator
+              - admin
+          propertyNames:
+            maxLength: 255
+            minLength: 1
+          type: object
+          maxProperties: 128
+          minProperties: 1
+          title: Role Mapping Json
+        is_active:
+          type: boolean
+          title: Is Active
+          default: true
+      additionalProperties: false
+      type: object
+      required:
+      - issuer_url
+      - audience
+      - jwks_uri
+      - role_claim
+      - role_mapping_json
+      title: OIDCInput
+    OIDCPatch:
+      properties:
+        issuer_url:
+          type: string
+          maxLength: 2048
+          pattern: ^https://
+          title: Issuer Url
+        audience:
+          type: string
+          maxLength: 255
+          minLength: 1
+          pattern: ^\S+$
+          title: Audience
+        jwks_uri:
+          type: string
+          maxLength: 2048
+          pattern: ^https://
+          title: Jwks Uri
+        role_claim:
+          type: string
+          maxLength: 255
+          minLength: 1
+          pattern: ^\S+$
+          title: Role Claim
+        role_mapping_json:
+          patternProperties:
+            ^\S+$:
+              type: string
+              enum:
+              - viewer
+              - operator
+              - admin
+          propertyNames:
+            maxLength: 255
+            minLength: 1
+          type: object
+          maxProperties: 128
+          minProperties: 1
+          title: Role Mapping Json
+        is_active:
+          type: boolean
+          title: Is Active
+      additionalProperties: false
+      type: object
+      minProperties: 1
+      title: OIDCPatch
+    OIDCProvider:
+      properties:
+        issuer_url:
+          type: string
+          maxLength: 2048
+          pattern: ^https://
+          title: Issuer Url
+        audience:
+          type: string
+          maxLength: 255
+          minLength: 1
+          pattern: ^\S+$
+          title: Audience
+        jwks_uri:
+          type: string
+          maxLength: 2048
+          pattern: ^https://
+          title: Jwks Uri
+        role_claim:
+          type: string
+          maxLength: 255
+          minLength: 1
+          pattern: ^\S+$
+          title: Role Claim
+        role_mapping_json:
+          patternProperties:
+            ^\S+$:
+              type: string
+              enum:
+              - viewer
+              - operator
+              - admin
+          propertyNames:
+            maxLength: 255
+            minLength: 1
+          type: object
+          maxProperties: 128
+          minProperties: 1
+          title: Role Mapping Json
+        is_active:
+          type: boolean
+          title: Is Active
+          default: true
+        id:
+          type: string
+          format: uuid
+          title: Id
+        tenant_id:
+          type: string
+          format: uuid
+          title: Tenant Id
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+      additionalProperties: false
+      type: object
+      required:
+      - issuer_url
+      - audience
+      - jwks_uri
+      - role_claim
+      - role_mapping_json
+      - id
+      - tenant_id
+      - created_at
+      - updated_at
+      title: OIDCProvider
