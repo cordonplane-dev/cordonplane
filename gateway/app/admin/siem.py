@@ -115,7 +115,7 @@ async def create_sink(admin: Admin, body: SinkCreate) -> SinkView:
         return view
 
 
-@router.patch("/siem/{id}")
+@router.patch("/siem/{id}", responses={404: {"description": "Sink not found"}})
 async def change_sink(admin: Admin, id: UUID, body: SinkPatch) -> SinkView:
     if not body.model_dump(exclude_none=True):
         raise HTTPException(422, "Missing changes")
@@ -138,7 +138,9 @@ async def change_sink(admin: Admin, id: UUID, body: SinkPatch) -> SinkView:
         return SinkView.model_validate(row)
 
 
-@router.delete("/siem/{id}", status_code=204)
+@router.delete(
+    "/siem/{id}", status_code=204, responses={404: {"description": "Sink not found"}}
+)
 async def delete_sink(admin: Admin, id: UUID) -> None:
     async with tenant_session(admin.tenant_id) as session:
         result = await session.scalar(
@@ -152,7 +154,7 @@ async def delete_sink(admin: Admin, id: UUID) -> None:
         await mutation(session, admin, "siem_delete", id)
 
 
-@router.post("/siem/{id}/test")
+@router.post("/siem/{id}/test", responses={404: {"description": "Sink not found"}})
 async def test_sink(admin: Admin, id: UUID) -> Delivery:
     """Sign Unix timestamp, a period, and the exact JSON bytes using HMAC-SHA256."""
     async with tenant_session(admin.tenant_id) as session:

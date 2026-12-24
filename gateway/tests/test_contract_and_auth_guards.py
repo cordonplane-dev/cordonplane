@@ -1,6 +1,7 @@
 """Keep the checked-in contract, effective FastAPI routes and auth boundary aligned."""
 
 import re
+import tomllib
 from pathlib import Path
 from uuid import UUID
 
@@ -34,6 +35,15 @@ def registered():
                     yield path, method
 
 
+def test_contract_metadata():
+    spec = yaml.safe_load(CONTRACT.read_text(encoding="utf-8"))
+    project = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    version = tomllib.loads(project.read_text(encoding="utf-8"))["project"]["version"]
+    generated = app.openapi()
+    assert generated["info"]["version"] == spec["info"]["version"] == version
+    assert generated["info"]["title"] == spec["info"]["title"]
+
+
 def test_contract():
     source = CONTRACT.read_text(encoding="utf-8")
     spec = yaml.safe_load(source)
@@ -42,8 +52,13 @@ def test_contract():
         r"(?i)localhost|127\.0\.0\.1|\[::1\]|://[^/\s]+:[^/\s]+@|bearer\s+\S{8,}|replace_with_|your[_-](?:api[_-]?)?key",
         source,
     )
-    live = operations(app.openapi())
+    generated = app.openapi()
+    live = operations(generated)
     assert operations(spec) == live
+    for path, method in sorted(live):
+        expected = spec["paths"][path][method.lower()]["responses"]
+        actual = generated["paths"][path][method.lower()]["responses"]
+        assert set(actual) == set(expected), f"{method} {path}"
     assert set(registered()) == {op for op in live if op[0].startswith("/v1/")}
 
 

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CordonPlane Gateway
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Admin endpoints accept the tenant admin API key or a Bearer JWT with
     RS256/ES256, kid, canonical tenant_id UUID, iss, aud, sub, exp and nbf
@@ -493,12 +493,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GatewayError'
-        '422':
-          description: Invalid request.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GatewayError'
         '503':
           description: Gateway dependency unavailable.
           content:
@@ -824,6 +818,8 @@ paths:
                   $ref: '#/components/schemas/SinkView'
                 type: array
                 title: Response Sinks V1 Admin Siem Get
+        '503':
+          description: Gateway dependency unavailable.
         '401':
           description: Missing or invalid key
           content:
@@ -831,13 +827,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/GatewayError'
         '403':
-          description: Administrator required
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GatewayError'
-        '422':
-          description: Invalid input or blocked endpoint
+          description: Insufficient privileges
           content:
             application/json:
               schema:
@@ -869,6 +859,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GatewayError'
+        '503':
+          description: Gateway dependency unavailable.
         '401':
           description: Missing or invalid key
           content:
@@ -921,6 +913,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GatewayError'
+        '503':
+          description: Gateway dependency unavailable.
         '401':
           description: Missing or invalid key
           content:
@@ -964,6 +958,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GatewayError'
+        '503':
+          description: Gateway dependency unavailable.
         '401':
           description: Missing or invalid key
           content:
@@ -1014,6 +1010,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GatewayError'
+        '503':
+          description: Gateway dependency unavailable.
         '401':
           description: Missing or invalid key
           content:
@@ -1092,6 +1090,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GatewayError'
+        '503':
+          description: Gateway dependency unavailable.
         '401':
           description: Missing or invalid key
           content:
@@ -1120,6 +1120,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Identity'
+        '503':
+          description: Gateway dependency unavailable.
         '401':
           description: Invalid credentials
           content:
@@ -1152,6 +1154,8 @@ paths:
                   $ref: '#/components/schemas/OIDCProvider'
                 type: array
                 title: Response Providers V1 Admin Oidc Get
+        '503':
+          description: Gateway dependency unavailable.
         '401':
           description: Invalid credentials
           content:
@@ -1192,6 +1196,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GatewayError'
+        '503':
+          description: Gateway dependency unavailable.
         '401':
           description: Invalid credentials
           content:
@@ -1247,6 +1253,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GatewayError'
+        '503':
+          description: Gateway dependency unavailable.
         '401':
           description: Invalid credentials
           content:
@@ -1297,6 +1305,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GatewayError'
+        '503':
+          description: Gateway dependency unavailable.
         '401':
           description: Invalid credentials
           content:

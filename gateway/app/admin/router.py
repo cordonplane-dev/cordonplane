@@ -77,7 +77,9 @@ async def create_policy(admin: Admin, body: PolicyInput) -> PolicyRule:
     return rule
 
 
-@router.patch("/policies/{policy_id}")
+@router.patch(
+    "/policies/{policy_id}", responses={404: {"description": "Policy unavailable"}}
+)
 async def update_policy(admin: Admin, policy_id: UUID, body: PolicyPatch) -> PolicyRule:
     async with tenant_session(admin.tenant_id) as session:
         params = {"id": policy_id, "tenant": admin.tenant_id}
@@ -113,7 +115,11 @@ async def update_policy(admin: Admin, policy_id: UUID, body: PolicyPatch) -> Pol
     return PolicyRule(id=policy_id, **policy.model_dump())
 
 
-@router.delete("/policies/{policy_id}", status_code=204)
+@router.delete(
+    "/policies/{policy_id}",
+    status_code=204,
+    responses={404: {"description": "Policy unavailable"}},
+)
 async def delete_policy(admin: Admin, policy_id: UUID) -> None:
     async with tenant_session(admin.tenant_id) as session:
         removed = await session.scalar(
@@ -223,7 +229,10 @@ async def approvals(admin: Viewer, status: Status | None = None) -> list[Approva
     return results
 
 
-@router.post("/hitl/{approval_id}/approve")
+@router.post(
+    "/hitl/{approval_id}/approve",
+    responses={409: {"description": "Approval unavailable or already decided"}},
+)
 async def approve(
     admin: Operator, approval_id: UUID, body: Review | None = None
 ) -> Approval:
@@ -238,7 +247,10 @@ async def approve(
         raise HTTPException(409, "Approval unavailable or already decided") from exc
 
 
-@router.post("/hitl/{approval_id}/reject")
+@router.post(
+    "/hitl/{approval_id}/reject",
+    responses={409: {"description": "Approval unavailable or already decided"}},
+)
 async def reject(
     admin: Operator, approval_id: UUID, body: Review | None = None
 ) -> Approval:

@@ -131,7 +131,7 @@ async def configure(admin: Admin, body: ProviderInput) -> ProviderView:
         )
 
 
-@router.patch("/{id}")
+@router.patch("/{id}", responses={404: {"description": "Provider not found"}})
 async def change(id: UUID, admin: Admin, body: ProviderPatch) -> ProviderView:
     tenant = admin.tenant_id
     async with tenant_session(tenant) as session:
@@ -172,7 +172,9 @@ async def change(id: UUID, admin: Admin, body: ProviderPatch) -> ProviderView:
         )
 
 
-@router.delete("/{id}", status_code=204)
+@router.delete(
+    "/{id}", status_code=204, responses={404: {"description": "Provider not found"}}
+)
 async def remove(id: UUID, admin: Admin) -> None:
     async with tenant_session(admin.tenant_id) as session:
         rows = await session.execute(
