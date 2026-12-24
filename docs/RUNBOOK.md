@@ -183,6 +183,21 @@ For rotation, coordinate receiver acceptance of both secrets during cutover, PAT
 
 **Backfill gaps.** Compare receiver sequences with `GET /v1/admin/audit`. Download the visible range with **Export NDJSON**, or request `GET /v1/admin/audit/export?format=ndjson&from_seq=1&to_seq=1000&limit=1000` using a tenant admin key. Bounds are inclusive. The default limit is 1,000 and the maximum is 10,000. Advance from the last sequence plus one. Validate ordering and use a trusted receiver import process. The download contains selected metadata without webhook headers. No automatic replay job exists.
 
+## Investigate a readiness failure
+
+On a 503, record the UTC time, request ID and unavailable dependency. Look for a
+`cordonplane.readiness` warning with the dependency, reason and duration in ms.
+A `deadline` means the gateway's five-second probe budget expired. A `timeout`
+came from the client or connection pool. A `connection` indicates a recognized
+connection exception, `negative` a false check result and `error` another exception.
+The warning omits exception text. Keep connection strings and credentials private.
+
+Compare changes in `cordonplane_readiness_failures_total` by dependency and reason
+with `cordonplane_readiness_duration_seconds` by dependency on the same worker.
+Durations include failed attempts. Counters reset on restart. The probes run in
+parallel. Record the first failure before retrying. Use `/healthz` during an idle
+test because calling `/readyz` can wake the database.
+
 ## Configure metrics and tracing
 
 - Use `LOG_FORMAT=json` and `LOG_LEVEL=INFO` for correlated access logs. Match the returned `X-Request-ID` to the log entry. Restrict access to tenant and request identifiers.
