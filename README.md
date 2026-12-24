@@ -10,7 +10,7 @@ With the demo policies, a support agent can read a customer profile with sensiti
 
 | Operator task | Where to start |
 | --- | --- |
-| Give reviewers limited access | Connect with an existing admin key or paste an OIDC bearer JWT. [Configure roles](docs/RUNBOOK.md#tenant-access-and-policy-rollout) for viewers, operators and admins. |
+| Give reviewers limited access | An administrator [configures OIDC role mappings](docs/RUNBOOK.md#tenant-access-and-policy-rollout). Reviewers sign in with their own viewer or operator JWT. Keep the admin key private. |
 | Rotate vault keys | [Local and AWS KMS providers](gateway/app/core/keys.py) wrap per-secret data keys. [Preview and rotate](docs/RUNBOOK.md#rotate-secrets) provider and SIEM rows without replacing the underlying secrets. |
 | Review policy drift | [Validate, plan and apply YAML bundles](docs/GITOPS.md) using the gateway CEL compiler. Deletion requires explicit pruning. |
 | Prepare a Linux host | The [single-VM Terraform blueprint](infra/terraform/README.md) prepares EC2 for production Compose and Caddy. Operators supply DNS, managed data services and secrets. |
@@ -382,7 +382,7 @@ The [MCP scorecard](evals/reports/latest_scorecard.md) records **34 of 34 expect
 
 ### PR #20 latency profile
 
-The [load report](evals/reports/load_report.md) compares the same 96 inputs after warmup. Single-tenant bursts launched 24, 24 and 48 calls. The paired control used stage timers on `13c64af`. PR #19's earlier 7,010.24 ms full-pipeline p95 was a separate run.
+The [offline load report](evals/reports/load_report.md) compares the same 96 synthetic inputs after warmup. These historical PR #20 results cover the MCP tool path with in-process HTTP, SQLite and an in-memory budget counter. Single-tenant bursts launched 24, 24 and 48 calls. The paired control used stage timers on `13c64af`. PR #19's earlier 7,010.24 ms full-pipeline p95 was a separate run.
 
 | One tenant under concurrency | Before | After |
 | --- | ---: | ---: |

@@ -2,6 +2,7 @@ import asyncio
 import hmac
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -45,14 +46,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             yield
 
 
-app = FastAPI(lifespan=lifespan)
+app = FastAPI(title="CordonPlane Gateway", version="1.1.0", lifespan=lifespan)
 app.add_middleware(RequestContext)
-app.include_router(router)
-app.include_router(admin_router)
-app.include_router(oidc_router)
-app.include_router(providers_router)
-app.include_router(siem_router)
-app.include_router(llm_router)
+# RequestContext can reject a request before its endpoint runs.
+gateway_errors: dict[int | str, dict[str, Any]] = {
+    401: {"description": "Missing or invalid gateway credentials"},
+    503: {"description": "Gateway dependency unavailable"},
+}
+admin_errors = {
+    **gateway_errors,
+    403: {"description": "Unmapped role or insufficient privileges"},
+}
+app.include_router(router, responses=gateway_errors)
+app.include_router(admin_router, responses=admin_errors)
+app.include_router(oidc_router, responses=admin_errors)
+app.include_router(providers_router, responses=admin_errors)
+app.include_router(siem_router, responses=admin_errors)
+app.include_router(llm_router, responses=gateway_errors)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=runtime.cors_allowed_origins,
@@ -152,7 +162,7 @@ async def probe(check: Callable[[], Awaitable[bool]]) -> str:
     return "unavailable"
 
 
-@app.get("/readyz")
+@app.get("/readyz", responses={503: {"description": "Database or Redis unavailable"}})
 async def readyz() -> JSONResponse:
     database, redis = await asyncio.gather(probe(check_database), probe(check_redis))
     return JSONResponse(

@@ -14,6 +14,7 @@ Dates below identify merged milestones. The local MVP had no published tag.
 
 ### Changed
 
+- The generated OpenAPI document and [gateway contract](docs/contracts/gateway-v1.yaml) now identify version 1.1.0 and list matching response status codes for all 32 operations. Existing routes are unchanged.
 - Gateway and console packages target 1.1.0. Upgrade through `0008_vault_keys` and keep existing wrapping keys available during [rotation](docs/RUNBOOK.md#rotate-secrets).
 
 ## [1.0.0] - 2026-12-23

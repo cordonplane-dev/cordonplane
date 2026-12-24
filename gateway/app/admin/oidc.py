@@ -139,17 +139,31 @@ async def save(admin: Admin, id: UUID, body: OIDCInput | OIDCPatch) -> OIDCProvi
         return OIDCProvider.model_validate(dict(row))
 
 
-@router.post("/oidc", status_code=201)
+@router.post(
+    "/oidc",
+    status_code=201,
+    responses={409: {"description": "Issuer already configured"}},
+)
 async def create_provider(admin: Admin, body: OIDCInput) -> OIDCProvider:
     return await save(admin, uuid4(), body)
 
 
-@router.patch("/oidc/{id}")
+@router.patch(
+    "/oidc/{id}",
+    responses={
+        404: {"description": "Provider not found"},
+        409: {"description": "Issuer already configured"},
+    },
+)
 async def update_provider(admin: Admin, id: UUID, body: OIDCPatch) -> OIDCProvider:
     return await save(admin, id, body)
 
 
-@router.delete("/oidc/{id}", status_code=204)
+@router.delete(
+    "/oidc/{id}",
+    status_code=204,
+    responses={404: {"description": "Provider not found"}},
+)
 async def delete_provider(admin: Admin, id: UUID) -> None:
     async with tenant_session(admin.tenant_id) as session:
         result = await session.scalar(

@@ -18,7 +18,15 @@ from app.policy.engine import evaluate_policies
 from app.policy.repository import fetch_enabled_policies
 from app.proxy.router import get_redactor
 
-router = APIRouter(tags=["LLM"])
+router = APIRouter(
+    tags=["LLM"],
+    responses={
+        403: {"description": "Policy denied the request"},
+        404: {"description": "Provider not configured"},
+        429: {"description": "Budget limit reached"},
+        502: {"description": "Provider unavailable"},
+    },
+)
 
 
 @router.post("/v1/chat/completions")
