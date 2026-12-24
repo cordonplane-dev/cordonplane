@@ -59,21 +59,36 @@ class Histogram:
             if value <= limit:
                 self.buckets[limit] += 1
 
-    def lines(self, name: str) -> list[str]:
+    def lines(self, name: str, dependency: str = "") -> list[str]:
+        label = f'dependency="{dependency}"' if dependency else ""
+        prefix = label + "," if label else ""
+        suffix = "{" + label + "}" if label else ""
         return [
-            f"# TYPE {name} histogram",
             *[
-                f'{name}_bucket{{le="{limit}"}} {count}'
+                f'{name}_bucket{{{prefix}le="{limit}"}} {count}'
                 for limit, count in self.buckets.items()
             ],
-            f'{name}_bucket{{le="+Inf"}} {self.count}',
-            f"{name}_count {self.count}",
-            f"{name}_sum {self.total}",
+            f'{name}_bucket{{{prefix}le="+Inf"}} {self.count}',
+            f"{name}_count{suffix} {self.count}",
+            f"{name}_sum{suffix} {self.total}",
         ]
 
 
 _duration = Histogram()
 _pipeline = Histogram()
+_readiness = {dependency: Histogram() for dependency in ("database", "redis")}
+_failures = {
+    (dependency, reason): 0
+    for dependency in _readiness
+    for reason in ("deadline", "timeout", "connection", "negative", "error")
+}
+
+
+def observe_readiness(dependency: str, reason: str, elapsed: float) -> None:
+    with _lock:
+        _readiness[dependency].observe(elapsed)
+        if (dependency, reason) in _failures:
+            _failures[dependency, reason] += 1
 
 
 def outcome(decision: str, reason: str, counts: dict[str, int]) -> None:
@@ -114,8 +129,21 @@ def render() -> str:
             lines.append(
                 f'cordonplane_requests_total{{route="{route}",provider="{provider}",decision="{decision}",status_class="{status}"}} {count}'
             )
-        lines.extend(_duration.lines("cordonplane_request_duration_seconds"))
-        lines.extend(_pipeline.lines("cordonplane_pipeline_overhead_seconds"))
+        for name, histogram in (
+            ("cordonplane_request_duration_seconds", _duration),
+            ("cordonplane_pipeline_overhead_seconds", _pipeline),
+        ):
+            lines.append(f"# TYPE {name} histogram")
+            lines.extend(histogram.lines(name))
+        name = "cordonplane_readiness_duration_seconds"
+        lines.append(f"# TYPE {name} histogram")
+        for dependency, histogram in _readiness.items():
+            lines.extend(histogram.lines(name, dependency))
+        lines.append("# TYPE cordonplane_readiness_failures_total counter")
+        for (dependency, reason), count in _failures.items():
+            lines.append(
+                f'cordonplane_readiness_failures_total{{dependency="{dependency}",reason="{reason}"}} {count}'
+            )
         for name, (label, counts) in _extras.items():
             lines.append(f"# TYPE cordonplane_{name} counter")
             lines.extend(

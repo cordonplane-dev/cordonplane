@@ -133,11 +133,16 @@ def test_metrics_format_and_labels(monkeypatch):
         "provider",
         "decision",
         "status_class",
+        "dependency",
         "le",
         "entity_type",
         "reason",
         "status",
     }
+    assert set(re.findall(r'dependency="([^"]*)"', data)) == {"database", "redis"}
+    assert set(
+        re.findall(r'cordonplane_readiness_failures_total.*?reason="([^"]*)"', data)
+    ) == {"deadline", "timeout", "connection", "negative", "error"}
     for name in ("requests", "pii_redactions", "budget_rejections", "hitl_events"):
         assert f"# TYPE cordonplane_{name}_total counter" in data
     for name in ("request_duration", "pipeline_overhead"):

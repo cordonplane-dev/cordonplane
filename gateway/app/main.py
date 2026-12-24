@@ -1,14 +1,19 @@
 import asyncio
 import hmac
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Any
+from time import perf_counter
+from typing import Any, Literal
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy import text
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -20,7 +25,7 @@ from app.audit.siem import dispatching
 from app.core.config import CorsSettings, get_settings
 from app.core.db import session_factory
 from app.core.logging import RequestLogging, configure
-from app.core.metrics import render
+from app.core.metrics import observe_readiness, render
 from app.core.redis import redis_client
 from app.core.telemetry import tracing
 from app.llm.router import router as llm_router
@@ -152,19 +157,45 @@ async def check_redis() -> bool:
         return bool(await client.ping())
 
 
-async def probe(check: Callable[[], Awaitable[bool]]) -> str:
+_readiness_log = logging.getLogger("cordonplane.readiness")
+_PROBE_SECONDS = 5
+
+
+async def probe(
+    dependency: Literal["database", "redis"], check: Callable[[], Awaitable[bool]]
+) -> str:
+    start = perf_counter()
+    deadline = asyncio.timeout(_PROBE_SECONDS)
     try:
-        async with asyncio.timeout(5):
-            if await check():
-                return "ok"
-    except Exception:  # noqa: BLE001 - Never expose dependency failures to callers.
-        return "unavailable"
+        async with deadline:
+            reason = "ok" if await check() else "negative"
+    except TimeoutError:
+        reason = "deadline" if deadline.expired() else "timeout"
+    except (PoolTimeoutError, RedisTimeoutError):
+        reason = "timeout"
+    except (ConnectionError, RedisConnectionError):
+        reason = "connection"
+    except Exception:  # noqa: BLE001 - Keep dependency details private and return 503.
+        reason = "error"
+
+    elapsed = perf_counter() - start
+    observe_readiness(dependency, reason, elapsed)
+    if reason == "ok":
+        return "ok"
+    _readiness_log.warning(
+        "Readiness failed dependency=%s reason=%s duration_ms=%.1f",
+        dependency,
+        reason,
+        elapsed * 1000,
+    )
     return "unavailable"
 
 
 @app.get("/readyz", responses={503: {"description": "Database or Redis unavailable"}})
 async def readyz() -> JSONResponse:
-    database, redis = await asyncio.gather(probe(check_database), probe(check_redis))
+    database, redis = await asyncio.gather(
+        probe("database", check_database), probe("redis", check_redis)
+    )
     return JSONResponse(
         {"database": database, "redis": redis},
         status_code=200 if database == redis == "ok" else 503,
