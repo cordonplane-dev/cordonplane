@@ -3,7 +3,7 @@
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Dates below identify merged milestones. The local MVP had no published tag.
 
-## [1.1.0] - Unreleased
+## [1.1.0] - 2026-12-29
 
 ### Added
 
@@ -14,6 +14,7 @@ Dates below identify merged milestones. The local MVP had no published tag.
 
 ### Changed
 
+- [#29](https://github.com/cordonplane-dev/cordonplane/pull/29) adds readiness timing metrics and sanitized failure warnings for PostgreSQL and Redis. The five-second timeout and response format are unchanged.
 - The generated OpenAPI document and [gateway contract](docs/contracts/gateway-v1.yaml) now identify version 1.1.0 and list matching response status codes for all 32 operations. Existing routes are unchanged.
 - Gateway and console packages target 1.1.0. Upgrade through `0008_vault_keys` and keep existing wrapping keys available during [rotation](docs/RUNBOOK.md#rotate-secrets).
 
