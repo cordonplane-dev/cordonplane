@@ -33,6 +33,12 @@ Review the plan and authorize provisioning separately. The [CI workflow](../../.
 - `kms_key_creation=true` creates a rotating symmetric customer-managed key plus an EC2 role limited to Encrypt and Decrypt on that key for the v2 provider and SIEM contexts. The [gateway KMS client](../../gateway/app/core/keys.py) reads explicit signing credentials from settings. It does not fetch instance profile credentials. The default is local wrapping. For AWS mode arrange secure credential delivery and renewal and follow the [rotation runbook](../../docs/RUNBOOK.md#rotate-secrets). Never place credentials in Terraform.
 - Before teardown, migrate every dependent envelope and retain backup decryption access. Disabling KMS creation or destroying the stack schedules key deletion with a 30-day window. Pending deletion makes a key unavailable. Retain the key under separate management if still needed. From the same module and state review `terraform plan -destroy` and run `terraform destroy` only after explicit approval. External services and DNS remain your responsibility.
 
+## Verify the release revision
+
+Before deploying, compare `repo_ref` with the full reviewed main commit in the [release checklist](../../docs/RELEASE.md). Record the Terraform CI run URL and head SHA. Verify that formatting, initialization with the backend disabled and validation all passed. These checks do not provision infrastructure or exercise the running gateway.
+
+On the host, run `git rev-parse HEAD` in the checkout before starting services. Stop if the result differs from the reviewed SHA. Use the [deployment checks](../../deploy/README.md) to verify the running revision.
+
 ## Cost example
 
 Illustrative Linux On-Demand estimate for 730 hours in us-east-1, before credits and tax. Check the [AWS calculator](https://calculator.aws/) for the selected region and date.
