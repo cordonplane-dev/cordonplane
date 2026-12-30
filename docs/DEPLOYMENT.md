@@ -10,6 +10,18 @@ Use an isolated hosted demo for evaluation or a Linux VM for a single-host deplo
 
 [Render's free plan](https://render.com/docs/free) excludes private services. A free web service can send private requests but cannot receive them. The two-service Blueprint therefore incurs charges. Review costs before applying it. No path provisions a cloud account, DNS, database, provider subscription or managed backups automatically.
 
+## Personal portfolio demo
+
+Open the [security console](https://cordonplane-console.vercel.app) and wait for **Gateway online**. The public overview shows service health and an offline benchmark. Tenant data requires authorization. Leave **Connect admin** closed for a public walkthrough.
+
+The demo uses the production branch of a separate Neon project (`cordonplane-portfolio`). To stay on the free plan, it shares the development Upstash instance. `REDIS_KEY_PREFIX=prod:` separates key names, but credentials, memory and quotas remain shared. For production, follow [Before launch](#before-launch) and use a dedicated Redis database.
+
+If the gateway is asleep, open [liveness](https://cordonplane-gateway.onrender.com/healthz), then [readiness](https://cordonplane-gateway.onrender.com/readyz) to check PostgreSQL and Redis. The gateway root can return 404. On 29 December 2026 at revision `2e4374d`, the first health request took 92.95 seconds, the next took 0.32 seconds and readiness took 2.11 seconds. All three returned HTTP 200. These timings come from one run. Render Free limits the container to 512 MB of RAM. Peak memory usage has yet to be recorded.
+
+The operator tested a synthetic reader against the loopback sandbox. The gateway denied access to `demo-002` and returned `demo-001` with email, phone and SSN masked. Both audit events matched and the internal chain verified. External anchoring, SIEM delivery, hosted OIDC and paid model calls were outside this demonstration.
+
+Keep the [starter bundle](../examples/policies/starter-bundle.yaml) unapplied on this tenant. The reviewed plan proposed three additional rules. The existing reader's display name also needs a reviewed transition before it can be managed by the [GitOps CLI](GITOPS.md).
+
 ## v1.1.0 deployment choices
 
 The [AWS Terraform blueprint](../infra/terraform/README.md) prepares the host for Path B. Complete the private environment handoff and DNS setup before starting Caddy. Use a reviewed commit until the release tag exists. The optional instance profile does not supply credentials to the current gateway client.

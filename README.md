@@ -6,6 +6,17 @@ With the demo policies, a support agent can read a customer profile with sensiti
 
 [Quickstart](#native-quickstart) · [Client examples](examples/README.md) · [Changelog](CHANGELOG.md) · [Release checklist](docs/RELEASE.md) · [Playground](#try-the-four-playground-scenarios) · [HTTP API](#http-api) · [LLM setup](#provider-vault-and-http-llm-proxy) · [Benchmarks](#measured-results) · [Threat model](docs/SECURITY.md) · [Runbook](docs/RUNBOOK.md) · [Deployment](docs/DEPLOYMENT.md)
 
+## Explore the live demo
+
+Open the [portfolio console](https://cordonplane-console.vercel.app) and select **Overview**. No sign-in is required. Leave **Connect admin** closed. The dashes in the tenant cards mean the data is private.
+
+- **Service health** shows live checks for the gateway, PostgreSQL and Redis. After an idle period, the first health check took about 93 seconds in one test. The next took 0.32 seconds.
+- **Security benchmark** shows results from an offline test run. The latency figures there describe that run.
+
+In a separate authenticated test, the same reader requested two synthetic profiles. The gateway denied `demo-002` (HTTP 403) and returned `demo-001` (HTTP 200) with email, phone and SSN masked. Both decisions appeared in the audit log.
+
+See the [deployment notes](docs/DEPLOYMENT.md#personal-portfolio-demo) for timing details and limitations. To try the broader set of Playground policies, follow the [local quickstart](#native-quickstart).
+
 ## New in v1.1.0
 
 | Operator task | Where to start |
