@@ -122,6 +122,7 @@ class Settings(CorsSettings):
     aws_session_token: SecretStr = SecretStr("")
     hmac_signing_secret: SecretStr
     pii_spacy_model: str = Field(...)
+    pii_batching_enabled: bool = False
     hitl_threshold_usd: float = Field(default=10, ge=0, allow_inf_nan=False)
     hitl_ttl_minutes: int = Field(default=15, gt=0)
     mcp_upstream: str = "http://127.0.0.1:8000"

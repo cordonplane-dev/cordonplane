@@ -14,6 +14,7 @@ from app.llm.billing import Meter, cost
 from app.llm.request import Completion, LLMContext, sanitize
 from app.llm.vault import ORIGINS, Provider, credential
 from app.middleware.auth import Principal
+from app.pii.schemas import BatchKey
 from app.policy.engine import evaluate_policies
 from app.policy.repository import fetch_enabled_policies
 from app.proxy.router import get_redactor
@@ -45,7 +46,11 @@ async def invoke(provider: Provider, actor: Principal, body: Completion) -> Resp
     try:
         key = await credential(actor.tenant_id, provider)
         with span("pii_redact"):
-            meter.redactions = await sanitize(params, await get_redactor())
+            meter.redactions = await sanitize(
+                params,
+                await get_redactor(),
+                BatchKey(actor.tenant_id, (provider, body.model), "input"),
+            )
         # UTF-8 bytes bound text token count; include message framing overhead.
         meter.input_bound = (
             len(json.dumps(params, ensure_ascii=False).encode())
