@@ -110,26 +110,35 @@ class S3Sink(AnchorSink):
                 f"{cfg.audit_anchor_s3_endpoint}/{cfg.audit_anchor_s3_bucket}{suffix}"
             )
             headers = self._headers(method, url, body, datetime.now(UTC))
-            async with (
-                asyncio.timeout(12),
-                httpx.AsyncClient(
-                    transport=self.transport or PublicAddressTransport(trust_env=False),
-                    trust_env=False,
-                    follow_redirects=False,
-                    timeout=8,
-                ) as client,
-                client.stream(method, url, headers=headers, content=body) as response,
-            ):
-                if method == "PUT" and response.status_code == 412:
-                    # A previous attempt may have written the object before DB commit.
-                    return b""
-                response.raise_for_status()
-                result = bytearray()
-                async for chunk in response.aiter_bytes():
-                    result.extend(chunk)
-                    if len(result) > 65536:
-                        raise SinkUnavailable
-                return bytes(result)
+            async with asyncio.timeout(12):
+                transport: httpx.AsyncBaseTransport | None = self.transport
+                if transport is None:
+                    transport = await asyncio.to_thread(
+                        PublicAddressTransport, trust_env=False
+                    )
+                async with (
+                    httpx.AsyncClient(
+                        transport=transport,
+                        trust_env=False,
+                        follow_redirects=False,
+                        timeout=8,
+                    ) as client,
+                    client.stream(
+                        method,
+                        url,
+                        headers={**headers, "accept-encoding": "identity"},
+                        content=body,
+                    ) as response,
+                ):
+                    if method == "PUT" and response.status_code == 412:
+                        return b""
+                    response.raise_for_status()
+                    result = bytearray()
+                    async for chunk in response.aiter_raw():
+                        if len(result) + len(chunk) > 65536:
+                            raise SinkUnavailable
+                        result.extend(chunk)
+                    return bytes(result)
         except (httpx.HTTPError, httpx.InvalidURL, ValueError, OSError) as exc:
             raise SinkUnavailable from exc
 

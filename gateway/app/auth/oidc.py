@@ -129,6 +129,7 @@ async def authenticate_jwt(headers: Headers) -> Principal | None:
             alg not in ("RS256", "ES256")
             or not isinstance(kid, str)
             or not 1 <= len(kid) <= 256
+            or not kid.strip()
             or "crit" in header
         ):
             return None
