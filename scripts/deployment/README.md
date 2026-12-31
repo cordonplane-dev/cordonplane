@@ -1,6 +1,6 @@
 # Deployment checks
 
-Run from the repository root with the gateway Python 3.12 environment and its locked HTTPX dependency. Keep using [smoke_deploy.py](../smoke_deploy.py) for basic web, readiness and gateway checks. These additional checks use existing credentials. They never provision keys, run migrations or read local recovery files.
+Run from the repository root with the gateway Python 3.12 environment and its locked HTTPX dependency. Keep using [smoke_deploy.py](../smoke_deploy.py) for basic web, readiness and gateway checks. The authenticated checks use existing credentials. They never provision keys, run migrations or read local recovery files.
 
 ## Offline tests
 
@@ -8,6 +8,26 @@ Run from the repository root with the gateway Python 3.12 environment and its lo
 $python = ".\gateway\.venv\Scripts\python.exe"
 & $python -B -m unittest scripts.deployment.test_checks
 ```
+
+## Readiness soak (BIZ-02)
+
+Run a finite, read-only check against a gateway you control. No credentials are needed.
+Never run automated soak loops to artificially keep the Render Free demo awake.
+
+```powershell
+& .\gateway\.venv\Scripts\python.exe -B -m scripts.deployment.readiness_soak --gateway-url http://localhost:8000 --include-healthz --json-out "$env:TEMP\readiness.json"
+```
+
+Supply an HTTP(S) `--gateway-url` without credentials, query or fragment. Defaults are
+`--samples 12`, `--interval-seconds 5` between rounds, `--timeout 10` seconds for HTTPX
+and `--max-failures 0`. Optional `--include-healthz` checks liveness before each
+readiness request and reports it separately. Only HTTP 200 counts as success.
+
+Stdout groups outcomes by HTTP code or exception type and reports nearest-rank
+p50, p95 and maximum milliseconds across all attempts per endpoint. Optional
+`--json-out` writes that summary plus UTC samples and allowlisted database/Redis
+states. Exit 0 means readiness failures are within the limit, 1 means the limit
+was exceeded or the report could not be written, and 2 means invalid arguments.
 
 ## Hosted checks
 
