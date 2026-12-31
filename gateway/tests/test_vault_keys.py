@@ -3,7 +3,8 @@ import base64
 import json
 import os
 import secrets
-from unittest.mock import AsyncMock
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import httpx
@@ -16,6 +17,7 @@ from scripts import rotate_vault_keys as cli
 
 from app.audit.siem import binding
 from app.core import keys
+from app.core.aws import sign
 from app.core.config import Settings
 from app.llm import vault
 
@@ -82,6 +84,36 @@ async def test_private_dns_blocked(aws, monkeypatch):
     outbound.assert_not_awaited()
 
 
+def kms_response(**fields):
+    return httpx.Response(200, stream=httpx.ByteStream(json.dumps(fields).encode()))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size,length", [(65536, 32), (65537, 32), (128, 31)])
+async def test_kms_raw_limit(aws, monkeypatch, size, length):
+    dek = b"a" * length
+    payload = json.dumps({"Plaintext": base64.b64encode(dek).decode()}).encode()
+
+    async def chunks():
+        yield payload.ljust(size - 1)
+        yield b" "
+
+    def handle(request):
+        assert request.headers["accept-encoding"] == "identity"
+        return httpx.Response(200, content=chunks())
+
+    monkeypatch.setattr(
+        keys, "PublicAddressTransport", lambda **kw: httpx.MockTransport(handle)
+    )
+    key = keys.active(Settings(**aws))
+    ctx = vault.context(TENANT, "openai")
+    if size == 65536:
+        assert await key.unwrap_dek(b"wrapped", ctx) == dek
+    else:
+        with pytest.raises(ValueError, match="^KMS key operation failed$"):
+            await key.unwrap_dek(b"wrapped", ctx)
+
+
 @pytest.mark.asyncio
 async def test_aws_context(aws, monkeypatch, caplog):
     cfg = Settings(**aws)
@@ -99,13 +131,11 @@ async def test_aws_context(aws, monkeypatch, caplog):
             saved.update(data)
             assert data["EncryptionContext"]["tenant_id"] == str(TENANT)
             assert data["EncryptionContext"]["resource_type"] == "provider"
-            return httpx.Response(
-                200, json={"CiphertextBlob": base64.b64encode(b"wrapped").decode()}
-            )
+            return kms_response(CiphertextBlob=base64.b64encode(b"wrapped").decode())
         assert request.headers["x-amz-target"] == "TrentService.Decrypt"
         if data["EncryptionContext"] != saved["EncryptionContext"]:
             return httpx.Response(400, text=saved["Plaintext"] + raw)
-        return httpx.Response(200, json={"Plaintext": saved["Plaintext"]})
+        return kms_response(Plaintext=saved["Plaintext"])
 
     monkeypatch.setattr(
         keys, "PublicAddressTransport", lambda **kw: httpx.MockTransport(handle)
@@ -242,3 +272,165 @@ async def test_rotation(config, monkeypatch, capsys):
             cfg.master_encryption_key.get_secret_value(),
         ):
             assert value not in out + err
+
+
+def mock_rotation(monkeypatch, cfg, rows, fail_id=None):
+    attempted = {}
+
+    @asynccontextmanager
+    async def session(tenant):
+        assert tenant == TENANT
+        staged = {}
+
+        async def execute(statement, params):
+            sql = str(statement).strip()
+            if sql.startswith("SELECT id FROM"):
+                if "tenant_provider_credentials" in sql:
+                    return [(identity,) for identity in rows]
+                return []
+            identity = params["id"]
+            result = Mock()
+            if sql.startswith("SELECT"):
+                result.mappings.return_value.one_or_none.return_value = rows[identity]
+            else:
+                assert sql.startswith("UPDATE tenant_provider_credentials")
+                assert "key_nonce_or_version=2" in sql
+                fields = ("sealed", "wrapped_dek", "kek_id", "kek_version")
+                staged[identity] = {
+                    **rows[identity],
+                    **{name: params[name] for name in fields},
+                    "key_nonce_or_version": 2,
+                }
+                attempted[identity] = staged[identity]
+                stored = staged[identity].copy()
+                if identity == fail_id:
+                    stored["sealed"] = b"broken"
+                result.mappings.return_value.one.return_value = stored
+            return result
+
+        yield Mock(execute=execute)
+        rows.update(staged)
+
+    monkeypatch.setattr(cli.db, "tenant_session", session)
+    monkeypatch.setattr(vault, "get_settings", lambda: cfg)
+    return attempted
+
+
+@pytest.mark.asyncio
+async def test_mixed_rotation(config, monkeypatch, capsys):
+    cfg = Settings(**config)
+    failed, good = uuid4(), uuid4()
+    rows = {}
+    raw = secrets.token_hex(20)
+    for identity, resource in [(failed, "openai"), (good, "anthropic")]:
+        ctx = vault.context(TENANT, resource)
+        rows[identity] = {
+            "resource": resource,
+            "sealed": legacy(config["master_encryption_key"], ctx.legacy(), raw),
+            "wrapped_dek": None,
+            "kek_id": None,
+            "kek_version": None,
+            "key_nonce_or_version": 1,
+        }
+    original = rows[failed].copy()
+    attempted = mock_rotation(monkeypatch, cfg, rows, failed)
+    assert await cli.run(tenant_id=TENANT) == 1
+    assert capsys.readouterr().out.splitlines()[-1].split() == ["2", "1", "0", "1"]
+    for field in (
+        "sealed",
+        "wrapped_dek",
+        "kek_id",
+        "kek_version",
+        "key_nonce_or_version",
+    ):
+        assert attempted[failed][field] != original[field]
+        assert rows[failed][field] == original[field]
+    assert rows[good]["key_nonce_or_version"] == 2
+    assert rows[good]["kek_version"] == keys.active(cfg).kek_version
+    assert (
+        await vault.unseal_bound(vault.context(TENANT, "anthropic"), rows[good])
+    ).get_secret_value() == raw
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["local_env", "aws_kms"])
+async def test_rotate_to_kms(aws, monkeypatch, source):
+    cfg = Settings(**aws, aws_kms_previous_key_ids="old-key")
+    wrapped = {}
+    calls = []
+
+    def handle(request):
+        data = json.loads(request.content)
+        operation = request.headers["x-amz-target"].split(".")[-1]
+        binding = (data["KeyId"], data["EncryptionContext"])
+        calls.append((operation, *binding))
+        if operation == "Encrypt":
+            blob = base64.b64encode(os.urandom(32)).decode()
+            wrapped[blob] = (binding, data["Plaintext"])
+            return kms_response(CiphertextBlob=blob)
+        expected, plaintext = wrapped[data["CiphertextBlob"]]
+        if binding != expected:
+            return httpx.Response(400)
+        return kms_response(Plaintext=plaintext)
+
+    monkeypatch.setattr(
+        keys, "PublicAddressTransport", lambda **kw: httpx.MockTransport(handle)
+    )
+    ctx = vault.context(TENANT, "openai")
+    secret = SecretStr(secrets.token_hex(20))
+    old = (
+        keys.KMSKey(cfg, "old-key")
+        if source == "aws_kms"
+        else keys.LocalKey(cfg.master_encryption_key)
+    )
+    original = await vault.seal_bound(ctx, secret, old)
+    identity = uuid4()
+    rows = {identity: dict(original, resource="openai", key_nonce_or_version=2)}
+    mock_rotation(monkeypatch, cfg, rows)
+    assert await cli.run(tenant_id=TENANT) == 0
+    row = rows[identity]
+    assert row["kek_id"] == cfg.aws_kms_key_id != old.kek_id
+    assert row["kek_version"] == keys.active(cfg).kek_version != old.kek_version
+    assert row["wrapped_dek"] != original["wrapped_dek"]
+    assert await vault.unseal_bound(ctx, row) == secret
+    other = vault.context(uuid4(), "openai")
+    with pytest.raises(ValueError, match="KMS key operation failed"):
+        await vault.unseal_bound(other, row)
+    expected = []
+    if source == "aws_kms":
+        expected.extend(
+            [("Encrypt", "old-key", ctx.fields()), ("Decrypt", "old-key", ctx.fields())]
+        )
+    assert calls == [
+        *expected,
+        ("Encrypt", cfg.aws_kms_key_id, ctx.fields()),
+        ("Decrypt", cfg.aws_kms_key_id, ctx.fields()),
+        ("Decrypt", cfg.aws_kms_key_id, ctx.fields()),
+        ("Decrypt", cfg.aws_kms_key_id, other.fields()),
+    ]
+
+
+@pytest.mark.parametrize(
+    "token,signature",
+    [
+        (None, "eb214b27611a767c031127f0f78839992ebd4a60e93ecdff6530f6de381eebc5"),
+        (
+            "test-token",
+            "1a2f6070961de2497495eea3bb2a0e1a99cf4ece10150908781e2f5b0e399ca2",
+        ),
+    ],
+)
+def test_sigv4_known_answer(token, signature):
+    url = httpx.URL("https://kms.us-east-1.amazonaws.com/")
+    headers = {"x-amz-date": "20260101T010203Z", "host": url.host}
+    names = "host;x-amz-date"
+    if token:
+        headers["x-amz-security-token"] = token
+        names += ";x-amz-security-token"
+    signed = sign(
+        "POST", url, b"{}", headers, "us-east-1", "kms", "test-access", "test-secret"
+    )
+    assert signed["authorization"] == (
+        "AWS4-HMAC-SHA256 Credential=test-access/20260101/us-east-1/kms/aws4_request, "
+        f"SignedHeaders={names}, Signature={signature}"
+    )
