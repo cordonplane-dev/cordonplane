@@ -114,12 +114,119 @@ async def test_kms_raw_limit(aws, monkeypatch, size, length):
             await key.unwrap_dek(b"wrapped", ctx)
 
 
+def assert_kms_failure_redacted(error, caplog, aws, *sensitive):
+    assert str(error.value) == "KMS key operation failed"
+    for value in (
+        aws["aws_access_key_id"],
+        aws["aws_secret_access_key"],
+        aws["aws_session_token"],
+        *sensitive,
+    ):
+        if value:
+            assert value not in str(error.value) + caplog.text
+
+
 @pytest.mark.asyncio
-async def test_aws_context(aws, monkeypatch, caplog):
+@pytest.mark.parametrize("length", [0, 16, 31, 33, 64])
+async def test_kms_invalid_dek_length(aws, monkeypatch, caplog, length):
+    caplog.set_level("DEBUG")
+    raw = secrets.token_hex(20)
+    dek = b"z" * length
+    encoded = base64.b64encode(dek).decode()
+    calls = []
+
+    def handle(request):
+        calls.append(request.headers["x-amz-target"])
+        return kms_response(Plaintext=encoded, Message=raw)
+
+    monkeypatch.setattr(
+        keys, "PublicAddressTransport", lambda **kw: httpx.MockTransport(handle)
+    )
+    with pytest.raises(ValueError) as err:
+        await keys.active(Settings(**aws)).unwrap_dek(
+            b"wrapped", vault.context(TENANT, "openai")
+        )
+    assert calls == ["TrentService.Decrypt"]
+    assert_kms_failure_redacted(
+        err, caplog, aws, raw, repr(dek), dek.decode(), encoded, dek.hex()
+    )
+
+
+@pytest.mark.asyncio
+async def test_unseal_rejects_short_reader_dek(config, monkeypatch):
+    cfg = Settings(**config)
+    monkeypatch.setattr(vault, "get_settings", lambda: cfg)
+    ctx = vault.context(TENANT, "openai")
+    raw = secrets.token_hex(20)
+    row = await vault.seal_bound(ctx, SecretStr(raw))
+    short = AESGCM.generate_key(bit_length=128)
+    nonce = os.urandom(12)
+    row["sealed"] = nonce + AESGCM(short).encrypt(nonce, raw.encode(), ctx.aad())
+    reader = Mock(unwrap_dek=AsyncMock(return_value=short))
+    monkeypatch.setattr(vault, "reader", Mock(return_value=reader))
+    with pytest.raises(InvalidTag):
+        await vault.unseal_bound(ctx, row)
+    reader.unwrap_dek.assert_awaited_once_with(row["wrapped_dek"], ctx)
+
+
+@pytest.fixture
+def contexts():
+    sink = uuid4()
+    return {
+        "provider": vault.context(TENANT, "openai"),
+        "other_provider_tenant": vault.context(uuid4(), "openai"),
+        "sink_a": binding(TENANT, sink),
+        "sink_b": binding(TENANT, uuid4()),
+        "other_sink_tenant": binding(uuid4(), sink),
+    }
+
+
+RESOURCE_SWAPS = [("provider", "sink_a"), ("sink_a", "sink_b")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "source,target", RESOURCE_SWAPS + [("sink_a", "other_sink_tenant")]
+)
+async def test_local_context_binding(config, monkeypatch, contexts, source, target):
+    cfg = Settings(**config)
+    monkeypatch.setattr(vault, "get_settings", lambda: cfg)
+    secret = SecretStr(secrets.token_hex(20))
+    row = await vault.seal_bound(contexts[source], secret)
+    assert await vault.unseal_bound(contexts[source], row) == secret
+    with pytest.raises(InvalidTag):
+        await vault.unseal_bound(contexts[target], row)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source,target", RESOURCE_SWAPS)
+async def test_legacy_context_binding(config, monkeypatch, contexts, source, target):
+    cfg = Settings(**config)
+    monkeypatch.setattr(vault, "get_settings", lambda: cfg)
+    raw = secrets.token_hex(20)
+    ctx = contexts[source]
+    row = {
+        "sealed": legacy(config["master_encryption_key"], ctx.legacy(), raw),
+        "wrapped_dek": None,
+        "kek_id": None,
+        "kek_version": None,
+    }
+    assert await vault.unseal_bound(ctx, row) == SecretStr(raw)
+    with pytest.raises(InvalidTag):
+        await vault.unseal_bound(contexts[target], row)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "source,target", RESOURCE_SWAPS + [("provider", "other_provider_tenant")]
+)
+async def test_aws_context(aws, monkeypatch, caplog, contexts, source, target):
+    caplog.set_level("DEBUG")
+    rejected = []
     cfg = Settings(**aws)
     monkeypatch.setattr(vault, "get_settings", lambda: cfg)
     saved = {}
-    ctx = vault.context(TENANT, "openai")
+    ctx = contexts[source]
     raw = secrets.token_hex(20)
 
     def handle(request):
@@ -130,10 +237,12 @@ async def test_aws_context(aws, monkeypatch, caplog):
         if request.headers["x-amz-target"] == "TrentService.Encrypt":
             saved.update(data)
             assert data["EncryptionContext"]["tenant_id"] == str(TENANT)
-            assert data["EncryptionContext"]["resource_type"] == "provider"
+            assert data["EncryptionContext"]["resource_type"] == ctx.resource_type
+            assert data["EncryptionContext"]["resource_id"] == ctx.resource_id
             return kms_response(CiphertextBlob=base64.b64encode(b"wrapped").decode())
         assert request.headers["x-amz-target"] == "TrentService.Decrypt"
         if data["EncryptionContext"] != saved["EncryptionContext"]:
+            rejected.append(data["EncryptionContext"])
             return httpx.Response(400, text=saved["Plaintext"] + raw)
         return kms_response(Plaintext=saved["Plaintext"])
 
@@ -147,15 +256,17 @@ async def test_aws_context(aws, monkeypatch, caplog):
     )
     assert raw.encode() not in row["sealed"]
     assert (await vault.unseal_bound(ctx, row)).get_secret_value() == raw
-    with pytest.raises(ValueError, match="KMS key operation failed") as err:
-        await vault.unseal_bound(vault.context(uuid4(), "openai"), row)
-    for secret in (
+    with pytest.raises(ValueError) as err:
+        await vault.unseal_bound(contexts[target], row)
+    assert rejected == [contexts[target].fields()]
+    assert_kms_failure_redacted(
+        err,
+        caplog,
+        aws,
         raw,
         saved["Plaintext"],
-        aws["aws_secret_access_key"],
-        aws["aws_session_token"],
-    ):
-        assert secret not in str(err.value) + caplog.text
+        repr(base64.b64decode(saved["Plaintext"])),
+    )
 
 
 def legacy(encoded, aad, raw):
