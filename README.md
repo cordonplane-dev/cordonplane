@@ -4,9 +4,11 @@
 
 With the demo policies, a support agent can read a customer profile with sensitive fields masked. The same agent gets a denial for an unapproved SQL query and must wait for a human to approve the simulated webhook. For model requests, the agent uses a gateway key while CordonPlane keeps the provider credential in an encrypted vault.
 
-[Quickstart](#native-quickstart) · [Client examples](examples/README.md) · [Changelog](CHANGELOG.md) · [Release checklist](docs/RELEASE.md) · [Playground](#try-the-four-playground-scenarios) · [HTTP API](#http-api) · [LLM setup](#provider-vault-and-http-llm-proxy) · [Benchmarks](#measured-results) · [Threat model](docs/SECURITY.md) · [Runbook](docs/RUNBOOK.md) · [Deployment](docs/DEPLOYMENT.md)
+[Quickstart](#native-quickstart) · [Self-hosting and onboarding](docs/ONBOARDING.md) · [Client examples](examples/README.md) · [Changelog](CHANGELOG.md) · [Release checklist](docs/RELEASE.md) · [Playground](#try-the-four-playground-scenarios) · [HTTP API](#http-api) · [LLM setup](#provider-vault-and-http-llm-proxy) · [Benchmarks](#measured-results) · [Threat model](docs/SECURITY.md) · [Runbook](docs/RUNBOOK.md) · [Deployment](docs/DEPLOYMENT.md)
 
 ## Explore the live demo
+
+A 3-minute walkthrough video is planned.
 
 Open the [portfolio console](https://cordonplane-console.vercel.app) and select **Overview**. No sign-in is required. Leave **Connect admin** closed. The dashes in the tenant cards mean the data is private.
 
