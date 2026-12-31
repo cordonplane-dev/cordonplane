@@ -2,7 +2,8 @@ from fastapi import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.auth.oidc import UnmappedRole, authenticate_jwt
+from app.auth.oidc import UnmappedRole, authenticate_jwt, is_jwt_bearer
+from app.auth.preauth import PreauthLimited
 from app.core.telemetry import current, span
 from app.middleware.auth import admin_actor, authenticate
 
@@ -45,19 +46,29 @@ class RequestContext:
                         .lower()
                         .startswith("sk-")
                     )
-                    principal = (
-                        None
-                        if raw_provider_key
-                        else await authenticate(request.headers)
-                    )
-                    if principal is None and request.url.path.startswith("/v1/admin/"):
+                    if request.url.path.startswith("/v1/admin/") and is_jwt_bearer(
+                        request.headers
+                    ):
                         try:
-                            principal = await authenticate_jwt(request.headers)
+                            principal = await authenticate_jwt(request)
+                        except PreauthLimited as exc:
+                            await JSONResponse(
+                                {"detail": "Too many requests"},
+                                status_code=429,
+                                headers={"Retry-After": str(exc.retry_after)},
+                            )(scope, receive, respond)
+                            return
                         except UnmappedRole:
                             await JSONResponse(
                                 {"detail": "No mapped role"}, status_code=403
                             )(scope, receive, respond)
                             return
+                    else:
+                        principal = (
+                            None
+                            if raw_provider_key
+                            else await authenticate(request.headers)
+                        )
                 if principal is None:
                     await JSONResponse(
                         {"detail": "Unauthorized"},

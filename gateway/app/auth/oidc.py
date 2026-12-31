@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from collections import OrderedDict
 from dataclasses import dataclass
 from time import monotonic
@@ -13,8 +14,10 @@ import jwt
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from sqlalchemy import text
 from starlette.datastructures import Headers
+from starlette.requests import Request
 
 from app.audit.siem import endpoint
+from app.auth.preauth import check_preauth
 from app.core.db import tenant_session
 from app.core.public_http import PublicAddressTransport
 from app.middleware.auth import Principal
@@ -116,11 +119,21 @@ async def signing_key(tenant: UUID, config: Any, kid: str, alg: str) -> Any:
     raise ValueError
 
 
-async def authenticate_jwt(headers: Headers) -> Principal | None:
+def is_jwt_bearer(headers: Headers) -> bool:
+    scheme, _, token = headers.get("authorization", "").partition(" ")
+    return scheme.lower() == "bearer" and token.count(".") == 2
+
+
+async def authenticate_jwt(request: Request) -> Principal | None:
+    headers = request.headers
     if headers.getlist("x-api-key") or len(headers.getlist("authorization")) != 1:
         return None
     scheme, _, token = headers["authorization"].partition(" ")
-    if scheme.lower() != "bearer" or len(token) > 16384 or token.count(".") != 2:
+    if (
+        scheme.lower() != "bearer"
+        or len(token) > 16384
+        or not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", token)
+    ):
         return None
     try:
         header = jwt.get_unverified_header(token)
@@ -152,6 +165,7 @@ async def authenticate_jwt(headers: Headers) -> Principal | None:
         RecursionError,
     ):
         return None
+    await check_preauth(request)
     async with tenant_session(tenant) as session:
         config = (
             await session.execute(

@@ -2,7 +2,7 @@ import asyncio
 import json
 from pathlib import Path
 from time import time
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import uuid4
 
 import httpx
@@ -21,13 +21,16 @@ from evals.offline_gateway import (
     offline_gateway,
     seed_policies,
 )
+from redis.exceptions import RedisError
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from app.admin import oidc as config_api
-from app.auth import oidc
+from app.auth import oidc, preauth
+from app.core import redis
 from app.core.db import tenant_session
 from app.main import app
+from app.middleware import auth
 from app.middleware.auth import Principal
 
 pytestmark = pytest.mark.asyncio
@@ -74,6 +77,24 @@ def bearer(
     return {"Authorization": "Bearer " + token}
 
 
+@pytest.fixture(autouse=True)
+def limiter(monkeypatch):
+    client = MagicMock()
+    client.now = 12
+    client.__aenter__.return_value = client
+    counts = {}
+
+    async def evaluate(script, numkeys, key, window, maximum):
+        assert script == preauth.CHECK_WINDOW and numkeys == 1
+        bucket = (key, client.now // window)
+        counts[bucket] = counts.get(bucket, 0) + 1
+        return window - client.now % window if counts[bucket] > maximum else 0
+
+    client.eval = AsyncMock(side_effect=evaluate)
+    monkeypatch.setattr(preauth, "redis_client", Mock(return_value=client))
+    return client
+
+
 @pytest_asyncio.fixture
 async def local(monkeypatch, keys):
     oidc._cache.clear()
@@ -106,6 +127,7 @@ async def local(monkeypatch, keys):
         oidc, "PublicAddressTransport", lambda **kw: httpx.MockTransport(fetch)
     )
     async with offline_gateway(tenants=2) as (api, _, engine):
+        monkeypatch.setattr(preauth, "get_settings", redis.get_settings)
         response = await api.post(PATH, headers=ADMIN, json=CONFIG)
         assert response.status_code == 201, response.text
         yield api, PATH + "/" + response.json()["id"], requests, jwks, engine
@@ -218,13 +240,130 @@ async def test_signatures_claims_and_refresh(local, keys):
     ],
     ids=["missing", "empty", "blank", "critical", "oversized"],
 )
-async def test_reject_before_lookup(local, keys, monkeypatch, changes):
+async def test_reject_before_lookup(local, keys, monkeypatch, changes, limiter):
     api, _, requests, _, _ = local
     lookup = Mock(side_effect=AssertionError("unexpected provider lookup"))
     monkeypatch.setattr(oidc, "tenant_session", lookup)
-    assert (await api.get(ME, headers=bearer(keys, **changes))).status_code == 401
+    monkeypatch.setattr(auth, "lookup", AsyncMock())
+    headers = bearer(keys, alg="ES256", **changes)
+    assert (await api.get(ME, headers=headers)).status_code == 401
     lookup.assert_not_called()
+    auth.lookup.assert_not_awaited()
+    limiter.eval.assert_not_awaited()
     assert not requests
+
+
+async def test_malformed_jwt_skips_both_lookups(local, keys, limiter, monkeypatch):
+    api, _, requests, _, _ = local
+    monkeypatch.setattr(auth, "lookup", AsyncMock())
+    monkeypatch.setattr(oidc, "tenant_session", Mock())
+    prefix = bearer(keys, alg="ES256")["Authorization"].rsplit(".", 1)[0]
+    for value in ("Bearer ", "Bearer a.b.c", prefix + ".", prefix + ".!!"):
+        assert (await api.get(ME, headers={"Authorization": value})).status_code == 401
+    auth.lookup.assert_not_awaited()
+    oidc.tenant_session.assert_not_called()
+    limiter.eval.assert_not_awaited()
+    assert not requests
+
+
+async def test_preauth_window(local, keys, limiter, monkeypatch):
+    api, _, requests, _, _ = local
+    settings = redis.get_settings()
+    settings.oidc_preauth_max_requests = 2
+    settings.oidc_preauth_window_seconds = 10
+    monkeypatch.setattr(auth, "lookup", AsyncMock())
+    monkeypatch.setattr(oidc, "tenant_session", Mock(wraps=oidc.tenant_session))
+    headers = bearer(keys, alg="ES256")
+    assert len(headers["Authorization"]) < 512
+    for _ in range(2):
+        assert (await api.get(ME, headers=headers)).status_code == 200
+    assert oidc.tenant_session.call_count == 2
+    oidc.tenant_session.reset_mock()
+    oidc._cache.clear()
+    requests.clear()
+    burst = await asyncio.gather(*(api.get(ME, headers=headers) for _ in range(5)))
+    for response in burst:
+        assert response.status_code == 429
+        assert response.headers["retry-after"] == "8"
+    auth.lookup.assert_not_awaited()
+    oidc.tenant_session.assert_not_called()
+    assert not requests
+    key, window, maximum = limiter.eval.await_args.args[2:]
+    assert (window, maximum) == (10, 2)
+    assert key.startswith("offline:oidc-preauth:")
+    assert "127.0.0.1" not in key and str(TENANT) not in key
+    limiter.now = 20
+    assert (await api.get(ME, headers=headers)).status_code == 200
+    oidc.tenant_session.assert_called_once_with(TENANT)
+
+
+async def test_peer_buckets(local, keys):
+    redis.get_settings().oidc_preauth_max_requests = 1
+    headers = bearer(keys)
+    for host, expected in (
+        ("192.0.2.1", 200),
+        ("::ffff:192.0.2.1", 429),
+        ("192.0.2.2", 200),
+        ("2001:db8::1", 200),
+        ("2001:db8:0:0::1", 429),
+    ):
+        transport = httpx.ASGITransport(app=app, client=(host, 1234))
+        async with httpx.AsyncClient(transport=transport, base_url="http://gateway") as api:
+            assert (await api.get(ME, headers=headers)).status_code == expected
+
+
+@pytest.mark.parametrize("trusted", [False, True])
+async def test_forwarded_buckets(local, keys, trusted):
+    api, *_ = local
+    settings = redis.get_settings()
+    settings.oidc_preauth_max_requests = 1
+    assert settings.trust_proxy_headers is False
+    settings.trust_proxy_headers = trusted
+    headers = bearer(keys)
+    for forwarded, expected in (
+        ("192.0.2.1", 200),
+        ("192.0.2.2", 200 if trusted else 429),
+        ("192.0.2.1", 429),
+        ("invalid", 200 if trusted else 429),
+        ("192.0.2.3, 192.0.2.4", 429),
+    ):
+        response = await api.get(ME, headers={**headers, "X-Forwarded-For": forwarded})
+        assert response.status_code == expected
+    repeated = [*headers.items(), ("X-Forwarded-For", "192.0.2.5"),
+                ("X-Forwarded-For", "192.0.2.6")]
+    assert (await api.get(ME, headers=repeated)).status_code == 429
+
+
+async def test_preauth_unavailable(local, keys, limiter, monkeypatch, caplog):
+    api, _, requests, _, _ = local
+    monkeypatch.setattr(auth, "lookup", AsyncMock())
+    monkeypatch.setattr(oidc, "tenant_session", Mock())
+    limiter.eval.side_effect = RedisError("private-redis-error")
+    headers = bearer(keys, alg="ES256")
+    response = await api.get(ME, headers=headers)
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Gateway unavailable"}
+    assert "private-redis-error" not in caplog.text
+    assert headers["Authorization"] not in caplog.text
+    auth.lookup.assert_not_awaited()
+    oidc.tenant_session.assert_not_called()
+    assert not requests
+
+
+async def test_preauth_exclusions_and_disable(local, keys, limiter, monkeypatch):
+    api, *_ = local
+    monkeypatch.setattr("app.main.check_database", AsyncMock(return_value=True))
+    monkeypatch.setattr("app.main.check_redis", AsyncMock(return_value=True))
+    headers = bearer(keys)
+    for path in ("/healthz", "/readyz"):
+        assert (await api.get(path, headers=headers)).status_code == 200
+    assert (await api.get("/metrics", headers=headers)).status_code in (200, 401, 404)
+    for credentials in (ADMIN, {"Authorization": "Bearer " + ADMIN["X-API-Key"]}):
+        assert (await api.get(ME, headers=credentials)).status_code == 200
+    redis.get_settings().oidc_preauth_enabled = False
+    assert (await api.get(ME, headers=headers)).status_code == 200
+    preauth.redis_client.assert_not_called()
+    limiter.eval.assert_not_awaited()
 
 
 @pytest.mark.parametrize("case", ["duplicate", "private", "weak", "oversized", "many"])
