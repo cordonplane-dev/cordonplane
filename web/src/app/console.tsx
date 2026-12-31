@@ -167,10 +167,15 @@ function Connection({
 }
 
 export function Console({ children }: { children: React.ReactNode }) {
+  const path = usePathname();
+  if (path === "/product") return children;
+  return <ConsoleShell path={path}>{children}</ConsoleShell>;
+}
+
+function ConsoleShell({ children, path }: { children: React.ReactNode; path: string }) {
   const [admin, setAdmin] = useState<Admin | null>(null);
   const [open, setOpen] = useState(false);
   const [probes, setProbes] = useState<Probes>();
-  const path = usePathname();
   useEffect(() => {
     const controller = new AbortController();
     async function poll() {
@@ -265,6 +270,7 @@ export function Console({ children }: { children: React.ReactNode }) {
               <FlaskConical />
               Playground
             </Link>
+            <Link href="/product">Product</Link>
           </nav>
         </div>
       </header>
