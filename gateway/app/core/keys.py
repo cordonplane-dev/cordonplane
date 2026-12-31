@@ -131,6 +131,7 @@ class KMSKey:
                 }
             ).encode()
             headers = {
+                "accept-encoding": "identity",
                 "host": url.netloc.decode(),
                 "content-type": "application/x-amz-json-1.1",
                 "x-amz-target": "TrentService." + operation,
@@ -157,12 +158,23 @@ class KMSKey:
             )
             async with asyncio.timeout(8):
                 client_transport = await asyncio.to_thread(transport, trust_env=False)
-                async with httpx.AsyncClient(
-                    transport=client_transport, trust_env=False, follow_redirects=False
-                ) as client:
-                    response = await client.post(url, content=body, headers=headers)
+                async with (
+                    httpx.AsyncClient(
+                        transport=client_transport,
+                        trust_env=False,
+                        follow_redirects=False,
+                    ) as client,
+                    client.stream(
+                        "POST", url, content=body, headers=headers
+                    ) as response,
+                ):
                     response.raise_for_status()
-            result = base64.b64decode(response.json()[target], validate=True)
+                    payload = bytearray()
+                    async for chunk in response.aiter_raw():
+                        if len(payload) + len(chunk) > 65536:
+                            raise ValueError
+                        payload.extend(chunk)
+            result = base64.b64decode(json.loads(payload)[target], validate=True)
             if not result or (operation == "Decrypt" and len(result) != 32):
                 raise ValueError
             return result
