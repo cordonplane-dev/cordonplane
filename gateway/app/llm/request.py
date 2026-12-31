@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 from app.core.config import get_settings
 from app.llm.vault import Provider
 from app.pii.redactor import PresidioPIIRedactor
+from app.pii.schemas import BatchKey
 from app.policy.schemas import EvaluationContext
 
 
@@ -72,12 +73,12 @@ class LLMContext(EvaluationContext):
 
 
 async def sanitize(
-    body: dict[str, Any], redactor: PresidioPIIRedactor
+    body: dict[str, Any], redactor: PresidioPIIRedactor, batch_key: BatchKey
 ) -> dict[str, int]:
     counts: Counter[str] = Counter()
 
     async def clean(value: Any) -> Any:
-        result, seen = await redactor.redact(value)
+        result, seen = await redactor.redact(value, batch_key=batch_key)
         counts.update(seen)
         return result
 

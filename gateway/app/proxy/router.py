@@ -17,6 +17,7 @@ from app.hitl.schemas import ApprovalError
 from app.hitl.service import HITLGateService
 from app.middleware.auth import Principal
 from app.pii.redactor import PresidioPIIRedactor
+from app.pii.schemas import BatchKey
 from app.policy.engine import evaluate_policies
 from app.policy.repository import fetch_enabled_policies
 from app.policy.schemas import EvaluationContext, PolicyDecision
@@ -32,7 +33,11 @@ router = APIRouter()
 
 # Inline cheap dependency factories instead of scheduling two worker trips.
 async def get_redactor() -> PresidioPIIRedactor:
-    return PresidioPIIRedactor(get_settings().pii_spacy_model)
+    settings = get_settings()
+    return PresidioPIIRedactor(
+        settings.pii_spacy_model,
+        batching=getattr(settings, "pii_batching_enabled", False),
+    )
 
 
 class InvokeRequest(EvaluationContext):
@@ -112,7 +117,10 @@ async def invoke_tool(
         )
     else:
         with span("pii_redact"):
-            arguments, input_counts = await redactor.redact(context.arguments)
+            arguments, input_counts = await redactor.redact(
+                context.arguments,
+                batch_key=BatchKey(principal.tenant_id, None, "input"),
+            )
         counts.update(input_counts)
         with span("policy_eval"):
             rules = await fetch_enabled_policies(principal.tenant_id)
@@ -199,7 +207,9 @@ async def invoke_tool(
             await reservation.refund()
         return denial
     with span("pii_redact"):
-        result, output_counts = await redactor.redact(output)
+        result, output_counts = await redactor.redact(
+            output, batch_key=BatchKey(principal.tenant_id, None, "output")
+        )
     counts.update(output_counts)
     return InvokeResponse(
         audit_event_id=await audit("allow", policy.reason),

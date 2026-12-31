@@ -1,12 +1,14 @@
 import asyncio
 import re
-from collections import Counter
+from collections import Counter, OrderedDict, deque
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
+from contextvars import Context, copy_context
+from dataclasses import dataclass
 from functools import lru_cache
 from importlib.util import find_spec
 from itertools import islice
+from typing import Any
 
 from presidio_analyzer import AnalyzerEngine
 from presidio_analyzer.nlp_engine import NlpEngineProvider
@@ -14,7 +16,7 @@ from presidio_anonymizer import AnonymizerEngine
 from presidio_anonymizer.entities import OperatorConfig, RecognizerResult
 from pydantic import JsonValue
 
-from app.pii.schemas import RedactionMetadata
+from app.pii.schemas import BatchKey, RedactionMetadata
 
 # Cover synthetic/reserved numbers too, including the sandbox's invalid SSN area.
 PATTERNS = {
@@ -42,7 +44,8 @@ SENSITIVE = {
 
 
 # Bound spaCy CPU contention independently of the default asyncio pool.
-_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="presidio")
+_WORKER_COUNT = 2
+_workers = ThreadPoolExecutor(max_workers=_WORKER_COUNT, thread_name_prefix="presidio")
 _anonymizer = AnonymizerEngine()
 
 
@@ -77,28 +80,148 @@ def field_texts(item: JsonValue, sensitive: bool = False) -> Iterator[str]:
         yield str(item)
 
 
-class PresidioPIIRedactor:
-    def __init__(self, model: str = "en_core_web_sm"):
-        self.model = model
+type Inspection = tuple[JsonValue, RedactionMetadata]
 
-    async def redact(self, value: JsonValue) -> tuple[JsonValue, dict[str, int]]:
-        clean, metadata = await asyncio.get_running_loop().run_in_executor(
-            _workers, copy_context().run, self.inspect, value
+
+@dataclass(slots=True, repr=False)
+class _Job:
+    value: JsonValue
+    texts: list[str]
+    context: Context
+    future: asyncio.Future[Inspection]
+
+
+class _Batcher:
+    def __init__(self) -> None:
+        self.ready: OrderedDict[tuple[str, BatchKey], deque[_Job]] = OrderedDict()
+        self.tasks: set[asyncio.Task[None]] = set()
+
+    async def submit(self, model: str, key: BatchKey, value: JsonValue) -> Inspection:
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[Inspection] = loop.create_future()
+        job = _Job(value, list(islice(field_texts(value), 33)), copy_context(), future)
+        self.ready.setdefault((model, key), deque()).append(job)
+        if len(self.tasks) < _WORKER_COUNT:
+            self.tasks.add(loop.create_task(self._drain(), context=Context()))
+        return await future
+
+    def _take(self) -> tuple[str, list[_Job]]:
+        key, queue = self.ready.popitem(last=False)
+        batch: list[_Job] = []
+        fields = chars = 0
+        while queue and len(batch) < 4:
+            job = queue[0]
+            if job.future.cancelled():
+                queue.popleft()
+                continue
+            fields += len(job.texts)
+            chars += sum(map(len, job.texts))
+            if batch and (fields > 32 or chars > 32768):
+                break
+            batch.append(queue.popleft())
+        if queue:
+            self.ready[key] = queue
+        return key[0], batch
+
+    async def _drain(self) -> None:
+        loop = asyncio.get_running_loop()
+        try:
+            while self.ready:
+                model, batch = self._take()
+                if not batch:
+                    continue
+                work = loop.run_in_executor(_workers, _inspect_batch, model, batch)
+                await asyncio.wait([work])
+                if work.cancelled() or work.exception() is not None:
+                    results: list[Inspection | None] = [None] * len(batch)
+                else:
+                    results = work.result()
+                for job, result in zip(batch, results, strict=True):
+                    if not job.future.done():
+                        if result is None:
+                            job.future.set_exception(ValueError("PII redaction failed"))
+                        else:
+                            job.future.set_result(result)
+        finally:
+            task = asyncio.current_task()
+            if task is not None:
+                self.tasks.discard(task)
+            if not self.tasks:
+                _batchers.pop(loop, None)
+
+
+_batchers: dict[asyncio.AbstractEventLoop, _Batcher] = {}
+
+
+def _inspect_batch(model: str, batch: list[_Job]) -> list[Inspection | None]:
+    inspector = PresidioPIIRedactor(model)
+    if len(batch) == 1:
+        job = batch[0]
+        return [job.context.run(inspector.inspect, job.value)]
+    texts = [text for job in batch for text in job.texts]
+    pairs = (
+        list(
+            analyzer(model).nlp_engine.process_batch(
+                texts, language="en", batch_size=32
+            )
         )
+        if texts
+        else []
+    )
+    if len(pairs) != len(texts):
+        raise ValueError("Unexpected NLP field count")
+    offset = 0
+    results: list[Inspection | None] = []
+    for job in batch:
+        artifacts = {}
+        for text in job.texts:
+            source, artifact = pairs[offset]
+            offset += 1
+            if source != text:
+                raise ValueError("Unexpected NLP field order")
+            artifacts[text] = artifact
+        try:
+            results.append(
+                job.context.run(inspector.inspect, job.value, artifacts=artifacts)
+            )
+        except (ValueError, TypeError, RuntimeError):
+            results.append(None)
+    return results
+
+
+class PresidioPIIRedactor:
+    def __init__(self, model: str = "en_core_web_sm", *, batching: bool = False):
+        self.model = model
+        self.batching = batching
+
+    async def redact(
+        self, value: JsonValue, *, batch_key: BatchKey | None = None
+    ) -> tuple[JsonValue, dict[str, int]]:
+        loop = asyncio.get_running_loop()
+        if self.batching and batch_key is not None:
+            batcher = _batchers.setdefault(loop, _Batcher())
+            clean, metadata = await batcher.submit(self.model, batch_key, value)
+        else:
+            clean, metadata = await loop.run_in_executor(
+                _workers, copy_context().run, self.inspect, value
+            )
         return clean, metadata.entity_counts
 
-    def inspect(self, value: JsonValue) -> tuple[JsonValue, RedactionMetadata]:
+    def inspect(
+        self, value: JsonValue, *, artifacts: dict[str, Any] | None = None
+    ) -> Inspection:
         counts: Counter[str] = Counter()
         paths: list[str] = []
         # Vectorize only small payloads. No cross-request text or result cache.
-        texts = list(islice(field_texts(value), 33))
         engine = analyzer(self.model)
-        artifacts = {}
-        if 1 < len(texts) <= 32 and sum(map(len, texts)) <= 32768:
-            for pair in engine.nlp_engine.process_batch(
-                texts, language="en", batch_size=32
-            ):
-                artifacts[pair[0]] = pair[1]
+        if artifacts is None:
+            texts = list(islice(field_texts(value), 33))
+            artifacts = {}
+            if 1 < len(texts) <= 32 and sum(map(len, texts)) <= 32768:
+                for pair in engine.nlp_engine.process_batch(
+                    texts, language="en", batch_size=32
+                ):
+                    artifacts[pair[0]] = pair[1]
 
         def sanitize(text: str, path: str, sensitive: bool = False) -> str:
             if not text:

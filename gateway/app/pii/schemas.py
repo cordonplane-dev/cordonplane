@@ -1,4 +1,13 @@
+from typing import Literal, NamedTuple
+from uuid import UUID
+
 from pydantic import BaseModel, computed_field
+
+
+class BatchKey(NamedTuple):
+    tenant: UUID
+    model: tuple[str, str] | None
+    direction: Literal["input", "output", "approval"]
 
 
 class RedactionMetadata(BaseModel):

@@ -3,6 +3,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, JsonValue
 
+from app.pii.schemas import BatchKey
 from app.policy.schemas import EvaluationContext, PolicyDecision
 
 
@@ -14,7 +15,9 @@ class ApprovalHold(BaseModel, extra="forbid"):
 
 
 class PIIRedactorProtocol(Protocol):
-    async def redact(self, value: JsonValue) -> tuple[JsonValue, dict[str, int]]: ...
+    async def redact(
+        self, value: JsonValue, *, batch_key: BatchKey | None = None
+    ) -> tuple[JsonValue, dict[str, int]]: ...
 
 
 class HITLGateProtocol(Protocol):
@@ -24,7 +27,9 @@ class HITLGateProtocol(Protocol):
 
 
 class NoRedaction:
-    async def redact(self, value: JsonValue) -> tuple[JsonValue, dict[str, int]]:
+    async def redact(
+        self, value: JsonValue, *, batch_key: BatchKey | None = None
+    ) -> tuple[JsonValue, dict[str, int]]:
         return value, {}
 
 

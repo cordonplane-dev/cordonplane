@@ -7,6 +7,7 @@ from app.core.metrics import hitl
 from app.hitl import repository
 from app.hitl.schemas import Approval, ApprovalError, Status
 from app.pii.redactor import PresidioPIIRedactor
+from app.pii.schemas import BatchKey
 from app.policy.schemas import EvaluationContext, PolicyDecision
 from app.proxy.hooks import ApprovalHold, PIIRedactorProtocol
 
@@ -42,7 +43,9 @@ class HITLGateService:
         else:
             return None
         digest = payload_sha256(context.model_dump())
-        clean, _ = await self.redactor.redact(context.arguments)
+        clean, _ = await self.redactor.redact(
+            context.arguments, batch_key=BatchKey(context.tenant_id, None, "approval")
+        )
         if not isinstance(clean, dict):
             raise ApprovalError("Invalid redacted arguments")
         approval = Approval(
