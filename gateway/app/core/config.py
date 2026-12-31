@@ -139,6 +139,16 @@ class Settings(CorsSettings):
     audit_anchor_s3_retention_days: int = Field(default=0, ge=0, le=36500)
     llm_max_tokens: int = Field(default=4096, ge=1, le=65536)
     requests_per_minute: int = Field(default=60, ge=1, le=1_000_000_000)
+    oidc_preauth_enabled: bool = True
+    oidc_preauth_max_requests: int = Field(default=60, ge=1, le=1_000_000)
+    oidc_preauth_window_seconds: int = Field(default=60, ge=1, le=3600)
+    trust_proxy_headers: bool = Field(
+        default=False,
+        description=(
+            "Enable only behind one trusted proxy that overwrites X-Forwarded-For "
+            "with one client IP and prevents direct access to the gateway."
+        ),
+    )
     daily_budget_usd: float = Field(default=100, ge=0, le=1_000_000_000)
 
     @model_validator(mode="after")
