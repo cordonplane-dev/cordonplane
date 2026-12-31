@@ -148,6 +148,8 @@ async def test_object_store(lock):
 
     def handle(req):
         calls.append(req.method)
+        assert req.headers["accept-encoding"] == "identity"
+        assert "accept-encoding" not in req.headers["authorization"]
         assert req.url.host == "objects.example"
         assert req.headers["authorization"].startswith(
             "AWS4-HMAC-SHA256 Credential=fixture-id/"
@@ -164,7 +166,7 @@ async def test_object_store(lock):
             if req.url.path in objects:
                 return httpx.Response(412)
             objects[req.url.path] = req.content
-            return httpx.Response(200)
+            return httpx.Response(200, stream=httpx.ByteStream(b""))
         if req.url.query:
             assert req.url.params["prefix"] == f"anchors/v1/{TENANT}/"
             assert req.url.params["max-keys"] == "1"
@@ -175,9 +177,11 @@ async def test_object_store(lock):
             )
             return httpx.Response(
                 200,
-                text=f'<ListBucketResult xmlns="urn:fixture">{entry}</ListBucketResult>',
+                stream=httpx.ByteStream(
+                    f'<ListBucketResult xmlns="urn:fixture">{entry}</ListBucketResult>'.encode()
+                ),
             )
-        return httpx.Response(200, content=objects[req.url.path])
+        return httpx.Response(200, stream=httpx.ByteStream(objects[req.url.path]))
 
     sink = S3Sink(cfg, transport=httpx.MockTransport(handle))
     assert await sink.read_latest_checkpoint(TENANT) is None
@@ -201,7 +205,9 @@ async def test_unsafe_listing_rejected(extra):
     listing = "<ListBucketResult><KeyCount>0</KeyCount>" + extra + "</ListBucketResult>"
     if extra.startswith("<!"):
         listing = extra + "<ListBucketResult><KeyCount>0</KeyCount></ListBucketResult>"
-    transport = httpx.MockTransport(lambda _: httpx.Response(200, text=listing))
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(200, stream=httpx.ByteStream(listing.encode()))
+    )
     with pytest.raises(SinkUnavailable):
         await S3Sink(cfg, transport=transport).read_latest_checkpoint(TENANT)
 
@@ -277,3 +283,25 @@ async def test_anchor_rls(isolated_gateway, tmp_path, monkeypatch):
     assert await anchor_audit_heads.run() == 0
     assert await anchor_audit_heads.run() == 0
     assert (await inspect_chain(b, LocalFileSink(settings))).anchor_status == "verified"
+
+
+@pytest.mark.parametrize("size", [65536, 65537])
+async def test_s3_raw_limit(size):
+    cfg = object_settings(audit_anchor_s3_endpoint="https://objects.example")
+
+    async def chunks():
+        yield b"x" * 65535
+        yield b"x" * (size - 65535)
+
+    def handle(request):
+        assert request.headers["accept-encoding"] == "identity"
+        return httpx.Response(
+            200, content=chunks(), headers={"content-encoding": "gzip"}
+        )
+
+    sink = S3Sink(cfg, transport=httpx.MockTransport(handle))
+    if size == 65536:
+        assert await sink._request("GET", "/fixture") == b"x" * size
+    else:
+        with pytest.raises(SinkUnavailable):
+            await sink._request("GET", "/fixture")

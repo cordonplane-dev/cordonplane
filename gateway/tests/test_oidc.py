@@ -52,7 +52,9 @@ def keys():
     }
 
 
-def bearer(keys, role="read", alg="RS256", kid=None, omit=None, **kwargs):
+def bearer(
+    keys, role="read", alg="RS256", kid=None, omit=None, extra_headers=None, **kwargs
+):
     now = int(time())
     data = {
         "iss": CONFIG["issuer_url"],
@@ -65,7 +67,10 @@ def bearer(keys, role="read", alg="RS256", kid=None, omit=None, **kwargs):
         **kwargs,
     }
     data.pop(omit, None)
-    token = jwt.encode(data, keys.get(alg), algorithm=alg, headers={"kid": kid or alg})
+    headers = {} if omit == "kid" else {"kid": alg if kid is None else kid}
+    token = jwt.encode(
+        data, keys.get(alg), algorithm=alg, headers={**headers, **(extra_headers or {})}
+    )
     return {"Authorization": "Bearer " + token}
 
 
@@ -200,6 +205,78 @@ async def test_signatures_claims_and_refresh(local, keys):
     for changes in ({"omit": "groups"}, {"role": "unknown"}, {"role": ["bad"]}):
         assert (await api.get(ME, headers=bearer(keys, **changes))).status_code == 403
     assert len(requests) == 2
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"omit": "kid"},
+        {"kid": ""},
+        {"kid": "   "},
+        {"extra_headers": {"crit": ["custom"], "custom": True}},
+        {"padding": "x" * 16385},
+    ],
+    ids=["missing", "empty", "blank", "critical", "oversized"],
+)
+async def test_reject_before_lookup(local, keys, monkeypatch, changes):
+    api, _, requests, _, _ = local
+    lookup = Mock(side_effect=AssertionError("unexpected provider lookup"))
+    monkeypatch.setattr(oidc, "tenant_session", lookup)
+    assert (await api.get(ME, headers=bearer(keys, **changes))).status_code == 401
+    lookup.assert_not_called()
+    assert not requests
+
+
+@pytest.mark.parametrize("case", ["duplicate", "private", "weak", "oversized", "many"])
+async def test_reject_invalid_key_set(local, keys, case):
+    api, _, requests, jwks, _ = local
+    if case == "duplicate":
+        jwks.append(jwks[0].copy())
+    elif case == "private":
+        jwks[0]["d"] = "unexpected"
+    elif case == "weak":
+        weak = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+        keys = {"RS256": weak}
+        jwks[0].update(
+            json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(weak.public_key()))
+        )
+    elif case == "oversized":
+        jwks[0]["padding"] = "x" * 262145
+    else:
+        jwks.extend({"kid": str(i)} for i in range(129 - len(jwks)))
+    if case == "weak":
+        with pytest.warns(jwt.warnings.InsecureKeyLengthWarning):
+            headers = bearer(keys)
+    else:
+        headers = bearer(keys)
+    assert (await api.get(ME, headers=headers)).status_code == 401
+    assert len(requests) == 1
+
+
+async def test_invalid_time_claims(local, keys):
+    api, *_ = local
+    now = int(time())
+    for claims in (
+        {"exp": now, "nbf": now},
+        {"exp": now, "nbf": now + 1},
+        {"exp": float(now + 600)},
+        {"nbf": float(now - 120)},
+        {"nbf": True},
+        {"exp": False},
+    ):
+        assert (await api.get(ME, headers=bearer(keys, **claims))).status_code == 401
+
+
+async def test_unknown_kid_burst(local, keys, monkeypatch):
+    api, _, requests, _, _ = local
+    monkeypatch.setattr(oidc, "_locks", [asyncio.Lock() for _ in oidc._locks])
+    assert (await api.get(ME, headers=bearer(keys))).status_code == 200
+    requests.clear()
+    responses = await asyncio.gather(
+        *(api.get(ME, headers=bearer(keys, kid=f"unknown-{i}")) for i in range(8))
+    )
+    assert all(response.status_code == 401 for response in responses)
+    assert len(requests) == 1
 
 
 async def test_cache_expiry_and_failed_refresh(local, keys, monkeypatch):
