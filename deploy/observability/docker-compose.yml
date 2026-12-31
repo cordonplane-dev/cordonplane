@@ -1,0 +1,36 @@
+services:
+  gateway:
+    environment:
+      METRICS_AUTH_TOKEN: ${METRICS_AUTH_TOKEN:?set METRICS_AUTH_TOKEN}
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    restart: unless-stopped
+    ports: ["127.0.0.1:9090:9090"]
+    volumes:
+      - ${OBSERVABILITY_DIR:-./deploy/observability}/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ${OBSERVABILITY_DIR:-./deploy/observability}/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - ${OBSERVABILITY_DIR:-./deploy/observability}/.secrets/metrics_token:/run/secrets/metrics_token:ro
+      - prometheus_data:/prometheus
+    networks: [default, monitoring]
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    restart: unless-stopped
+    ports: ["127.0.0.1:3001:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    volumes:
+      - ${OBSERVABILITY_DIR:-./deploy/observability}/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ${OBSERVABILITY_DIR:-./deploy/observability}/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    networks: [monitoring]
+
+networks:
+  monitoring: {}
+
+volumes:
+  prometheus_data: {}
+  grafana_data: {}

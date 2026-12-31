@@ -1,0 +1,66 @@
+groups:
+  - name: cordonplane
+    rules:
+      - alert: CordonPlaneGatewayDown
+        expr: >-
+          up{job="cordonplane"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Gateway scrape failed"
+          description: "Check gateway DNS, health and metrics credentials. See docs/RUNBOOK.md."
+      - alert: CordonPlaneReadinessFailures
+        expr: >-
+          sum by (dependency, reason)(rate(cordonplane_readiness_failures_total{job="cordonplane"}[5m])) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Readiness failures for {{ $labels.dependency }}"
+          description: "Investigate {{ $labels.reason }} failures and dependency connectivity. See docs/RUNBOOK.md."
+      - alert: CordonPlaneSlowReadiness
+        expr: >-
+          histogram_quantile(0.95, sum by (le, dependency)(rate(cordonplane_readiness_duration_seconds_bucket{job="cordonplane"}[5m]))) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Readiness p95 exceeds 1 s for {{ $labels.dependency }}"
+          description: "Check connection setup and dependency latency. See docs/RUNBOOK.md."
+      - alert: CordonPlaneHighPipelineOverhead
+        expr: >-
+          histogram_quantile(0.95, sum by (le)(rate(cordonplane_pipeline_overhead_seconds_bucket{job="cordonplane"}[5m]))) > 2.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Pipeline overhead p95 exceeds 2.5 s"
+          description: "Inspect redaction queues and audit write latency. See docs/RUNBOOK.md."
+      - alert: CordonPlaneSlowRequests
+        expr: >-
+          histogram_quantile(0.95, sum by (le)(rate(cordonplane_request_duration_seconds_bucket{job="cordonplane"}[5m]))) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Gateway request p95 exceeds 5 s"
+          description: "Compare upstream wait with pipeline overhead. See docs/RUNBOOK.md."
+      - alert: CordonPlaneBudgetRejections
+        expr: >-
+          sum by (reason)(rate(cordonplane_budget_rejections_total{job="cordonplane"}[5m])) > 1
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than one rejection per second for {{ $labels.reason }}"
+          description: "Check quota demand and budget store availability. See docs/RUNBOOK.md."
+      - alert: CordonPlaneHighServerErrorRate
+        expr: >-
+          (sum(rate(cordonplane_requests_total{job="cordonplane",status_class="5xx"}[5m])) / sum(rate(cordonplane_requests_total{job="cordonplane"}[5m])) > 0.05) and (sum(rate(cordonplane_requests_total{job="cordonplane"}[5m])) >= 0.1)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Gateway 5xx share exceeds 5%"
+          description: "Inspect gateway errors and dependency health. See docs/RUNBOOK.md."
