@@ -3,6 +3,36 @@
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Dates below identify merged milestones. The local MVP had no published tag.
 
+## [Unreleased]
+
+## [1.2.0] - 2027-01-01
+
+### Added
+
+- [#32](https://github.com/cordonplane-dev/cordonplane/pull/32) adds deployment verification scripts for identity/origin, metrics access and synthetic reader audit correlation (`scripts/deployment/`). Verification logic is offline-tested via `scripts/deployment/test_checks.py`; live runs require operator-supplied credentials against an approved deployment.
+- [#35](https://github.com/cordonplane-dev/cordonplane/pull/35) adds opt-in tenant-isolated fair-queued cross-request PII batching (`PII_BATCHING_ENABLED`, default `false`). Covered by offline tests in `gateway/tests/test_pii_redactor.py`; not yet live-verified or paired-benchmarked.
+- [#36](https://github.com/cordonplane-dev/cordonplane/pull/36) adds an optional local Prometheus and Grafana observability stack (`deploy/observability/`) with 7 alert rules and dashboard provisioning. Offline-tested by `gateway/tests/test_observability_config.py`; not deployed in the hosted portfolio environment.
+- [#38](https://github.com/cordonplane-dev/cordonplane/pull/38) adds a read-only readiness soak probe CLI (`scripts/deployment/readiness_soak.py`). Offline-tested by `scripts/deployment/test_readiness_soak.py`; no hosted soak run is recorded in this release.
+- [#39](https://github.com/cordonplane-dev/cordonplane/pull/39) adds a minimalist public `/product` landing page with a static synthetic preview and placeholder `DEMO_VIDEO_URL`. Offline-tested by `web/tests/product.test.mjs`; live hosted revision is pending deployment.
+- [#40](https://github.com/cordonplane-dev/cordonplane/pull/40) adds the customer self-hosting and onboarding guide (`docs/ONBOARDING.md`) linked from `README.md`. Documentation only; a clean customer installation has not yet been verified.
+
+### Changed
+
+- [#31](https://github.com/cordonplane-dev/cordonplane/pull/31) documents the live-verified portfolio demo walkthrough from `2e4374d` (public overview, Render cold/warm/readiness timings, and synthetic reader `demo-001` masked allow / `demo-002` deny checks) along with its shared-Redis and cold-start limitations. This live verification applies to that `v1.1.0`-era revision, not to `v1.2.0` yet.
+- Aligned gateway package (`gateway/pyproject.toml`), FastAPI app (`gateway/app/main.py`), OpenAPI contract (`docs/contracts/gateway-v1.yaml`), console package (`web/package.json`), and workspace entries in `gateway/uv.lock` and `web/package-lock.json` to `1.2.0` with no third-party dependency upgrades. No API routes or request/response schemas changed.
+- No Alembic migrations changed since `0008_vault_keys` (`git diff v1.1.0..HEAD -- gateway/alembic/` is empty).
+
+### Security
+
+- [#33](https://github.com/cordonplane-dev/cordonplane/pull/33) enforces bounded KMS response streaming and expands vault rotation and SigV4 verification tests. Offline-tested by `gateway/tests/test_vault_keys.py`; live KMS calls are not yet verified.
+- [#34](https://github.com/cordonplane-dev/cordonplane/pull/34) hardens OIDC `kid` validation and aligns S3 checkpoint listing streaming bounds. Offline-tested by `gateway/tests/test_oidc.py` and `gateway/tests/test_anchors.py`; live hosted OIDC and S3 anchoring are not yet verified.
+- [#37](https://github.com/cordonplane-dev/cordonplane/pull/37) adds invalid DEK length and cross-resource AAD binding tests in `gateway/tests/test_vault_keys.py`. Offline-tested only.
+- [#41](https://github.com/cordonplane-dev/cordonplane/pull/41) adds Redis-backed fixed-window pre-auth rate limiting before OIDC provider lookup (`OIDC_PREAUTH_ENABLED`, default `true`, `OIDC_PREAUTH_MAX_REQUESTS=60`, `OIDC_PREAUTH_WINDOW_SECONDS=60`, `TRUST_PROXY_HEADERS=false`), routes three-part Bearer JWTs directly to OIDC verification, and tightens JWT syntax checks. Offline-tested by `gateway/tests/test_oidc.py`; not yet live-verified on the hosted deployment.
+
+### Rollback
+
+- No schema downgrade is required because Alembic stays at `0008_vault_keys`. Roll back application deployments to `v1.1.0` (`db4be7d7db6d725fd1deda372c36a09607a19325`).
+
 ## [1.1.0] - 2026-12-29
 
 ### Added

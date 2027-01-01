@@ -51,7 +51,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             yield
 
 
-app = FastAPI(title="CordonPlane Gateway", version="1.1.0", lifespan=lifespan)
+app = FastAPI(title="CordonPlane Gateway", version="1.2.0", lifespan=lifespan)
 app.add_middleware(RequestContext)
 # RequestContext can reject a request before its endpoint runs.
 gateway_errors: dict[int | str, dict[str, Any]] = {

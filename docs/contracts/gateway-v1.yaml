@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CordonPlane Gateway
-  version: 1.1.0
+  version: 1.2.0
   description: |
     Admin endpoints accept the tenant admin API key or a Bearer JWT with
     RS256/ES256, kid, canonical tenant_id UUID, iss, aud, sub, exp and nbf
