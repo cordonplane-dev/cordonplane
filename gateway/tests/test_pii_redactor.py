@@ -4,10 +4,50 @@ from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
 
 from app.pii import redactor
 from app.pii.redactor import PresidioPIIRedactor
 from app.pii.schemas import BatchKey, RedactionMetadata
+
+payloads = st.recursive(
+    st.none() | st.booleans() | st.integers(-10**12, 10**12) | st.text(max_size=48),
+    lambda children: st.lists(children, max_size=3)
+    | st.dictionaries(st.sampled_from(["note", "items", "password"]), children, max_size=3),
+    max_leaves=8,
+)
+
+
+@settings(max_examples=20, deadline=None, derandomize=True)
+@given(payload=payloads)
+@example(payload="")
+@example(payload=[])
+@example(payload={})
+@example(payload={"items": [{"note": "\u0939\u093f\u200d\u200b\ufeff\U0001f512"}]})
+@example(payload=["x"] * 32)
+@example(payload=["x"] * 33)
+def test_redaction_properties(payload):
+    redactor = PresidioPIIRedactor()
+    original = json.dumps(payload)
+    result = redactor.inspect(payload)
+    assert result == redactor.inspect(json.loads(original))
+    assert json.dumps(payload) == original
+    clean, metadata = result
+    assert json.loads(json.dumps(clean)) == clean
+    assert all(count > 0 for count in metadata.entity_counts.values())
+    if payload in ("", [], {}):
+        assert clean == payload
+        assert not metadata.entity_counts
+
+
+@settings(max_examples=12, deadline=None, derandomize=True)
+@given(value=st.text(max_size=32))
+def test_sensitive_unicode_field_is_masked(value):
+    sample = {"items": [{"pass\u200bword": "\u200d" + value}]}
+    clean, meta = PresidioPIIRedactor().inspect(sample)
+    assert clean["items"][0]["pass\u200bword"] == "<API_KEY_1>"
+    assert meta.entity_counts == {"API_KEY": 1}
 
 
 def test_nested():

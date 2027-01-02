@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -98,3 +99,49 @@ async def test_expiry(store, context):
     with pytest.raises(ApprovalError):
         await gate.approve(context.tenant_id, record.id, "reviewer")
     assert record.status == "expired"
+
+
+@pytest.mark.parametrize("preapproved", [False, True])
+async def test_concurrent_approval_transitions(store, context, monkeypatch, preapproved):
+    gate = HITLGateService()
+    identity = (await gate.check(context, ALLOW)).approval_id
+    if preapproved:
+        await gate.approve(context.tenant_id, identity, "first")
+
+    actions = [
+        gate.approve(context.tenant_id, identity, "reviewer"),
+        gate.reject(context.tenant_id, identity, "other"),
+        gate.consume(context, identity),
+        gate.consume(context, identity),
+    ]
+    ready = asyncio.Barrier(len(actions))
+    lock = asyncio.Lock()
+    original = repository.locked
+
+    @asynccontextmanager
+    async def contended(tenant, approval_id):
+        assert approval_id == identity
+        await ready.wait()
+        async with lock, original(tenant, approval_id) as row:
+            yield row
+
+    async def attempt(action):
+        try:
+            return (await action).status
+        except ApprovalError:
+            return "denied"
+
+    monkeypatch.setattr(repository, "locked", contended)
+    async with asyncio.timeout(5):
+        outcomes = await asyncio.gather(*(attempt(action) for action in actions))
+    if preapproved:
+        assert outcomes.count("denied") == 3
+        assert outcomes.count("consumed") == 1
+    else:
+        assert outcomes[:2].count("denied") == 1
+        assert outcomes.count("approved") + outcomes.count("rejected") == 1
+    terminal = [state for state in outcomes if state in {"rejected", "consumed"}]
+    assert len(terminal) <= 1
+    assert store[identity].status == (terminal[0] if terminal else "approved")
+    if "rejected" in outcomes:
+        assert outcomes[2:] == ["denied", "denied"]
