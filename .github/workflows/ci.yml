@@ -25,4 +25,69 @@ jobs:
       - run: uv sync --locked --group dev
       - run: uv run --locked ruff check .
       - run: uv run --locked mypy app
-      - run: uv run --locked pytest -q
+      - run: uv run --locked pytest -q -m "not integration"
+
+  gateway-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: ci-${{ github.run_id }}-${{ github.run_attempt }}
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      APP_ENV: test
+      PII_SPACY_MODEL: en_core_web_sm
+      REDIS_KEY_PREFIX: "deva:"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          python-version: "3.12.12"
+          enable-cache: true
+          cache-dependency-glob: gateway/uv.lock
+      - run: uv sync --directory gateway --locked --group dev
+      - name: Bootstrap PostgreSQL, migrate as owner and run integration tests
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          OWNER_PASS=$(openssl rand -hex 24)
+          APP_PASS=$(openssl rand -hex 24)
+          export OWNER_PASS APP_PASS
+          docker exec -i -e OWNER_PASS -e APP_PASS "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres <<'SQL'
+          \getenv owner_pass OWNER_PASS
+          \getenv app_pass APP_PASS
+          CREATE ROLE neondb_owner LOGIN NOSUPERUSER BYPASSRLS PASSWORD :'owner_pass';
+          CREATE ROLE cordon_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD :'app_pass';
+          CREATE DATABASE neondb OWNER neondb_owner;
+          \connect neondb
+          GRANT CONNECT ON DATABASE neondb TO cordon_app;
+          GRANT USAGE ON SCHEMA public TO cordon_app;
+          SQL
+          export DATABASE_ADMIN_URL=postgresql+asyncpg://neondb_owner:${OWNER_PASS}@127.0.0.1:5432/neondb
+          export DATABASE_URL=postgresql+asyncpg://cordon_app:${APP_PASS}@127.0.0.1:5432/neondb
+          export REDIS_URL=redis://127.0.0.1:6379/0
+          export MASTER_ENCRYPTION_KEY=$(python -c 'import secrets; print(secrets.token_urlsafe(32))')
+          export HMAC_SIGNING_SECRET=$(openssl rand -hex 32)
+          uv run --directory gateway --locked alembic upgrade head
+          uv run --directory gateway --locked pytest -v -rs -m integration --junitxml="$RUNNER_TEMP/integration.xml"
+          python - "$RUNNER_TEMP/integration.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) < 8 or any(case.find("skipped") is not None for case in cases):
+              sys.exit("Expected at least eight integration tests and zero skips")
+          PY
