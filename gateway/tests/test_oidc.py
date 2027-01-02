@@ -297,6 +297,34 @@ async def test_preauth_window(local, keys, limiter, monkeypatch):
     oidc.tenant_session.assert_called_once_with(TENANT)
 
 
+async def test_concurrent_peer_limits(local, keys, limiter, monkeypatch):
+    monkeypatch.setattr(oidc, "_locks", [asyncio.Lock() for _ in oidc._locks])
+    settings = redis.get_settings()
+    settings.oidc_preauth_max_requests = 2
+    settings.oidc_preauth_window_seconds = 10
+    headers = bearer(keys, alg="ES256")
+    peers = ["192.0.2.1"] * 6 + ["192.0.2.2"] * 2
+    ready = asyncio.Barrier(len(peers))
+    evaluate = limiter.eval.side_effect
+
+    async def contended(*args):
+        await ready.wait()
+        return await evaluate(*args)
+
+    limiter.eval.side_effect = contended
+
+    async def request(peer):
+        transport = httpx.ASGITransport(app=app, client=(peer, 1234))
+        async with httpx.AsyncClient(transport=transport, base_url="http://gateway") as api:
+            return await api.get(ME, headers=headers)
+
+    async with asyncio.timeout(10):
+        responses = await asyncio.gather(*(request(peer) for peer in peers))
+    assert sorted(r.status_code for r in responses[:6]) == [200, 200, 429, 429, 429, 429]
+    assert all(r.headers["retry-after"] == "8" for r in responses if r.status_code == 429)
+    assert all(r.status_code == 200 for r in responses[6:])
+
+
 async def test_peer_buckets(local, keys):
     redis.get_settings().oidc_preauth_max_requests = 1
     headers = bearer(keys)
@@ -411,11 +439,32 @@ async def test_unknown_kid_burst(local, keys, monkeypatch):
     monkeypatch.setattr(oidc, "_locks", [asyncio.Lock() for _ in oidc._locks])
     assert (await api.get(ME, headers=bearer(keys))).status_code == 200
     requests.clear()
-    responses = await asyncio.gather(
-        *(api.get(ME, headers=bearer(keys, kid=f"unknown-{i}")) for i in range(8))
-    )
-    assert all(response.status_code == 401 for response in responses)
+    now = oidc.monotonic()
+    monkeypatch.setattr(oidc, "monotonic", lambda: now)
+    lookup = oidc.signing_key
+
+    async def burst():
+        ready = asyncio.Barrier(8)
+
+        async def contended(*args, **kwargs):
+            await ready.wait()
+            return await lookup(*args, **kwargs)
+
+        monkeypatch.setattr(oidc, "signing_key", contended)
+        async with asyncio.timeout(10):
+            responses = await asyncio.gather(
+                *(api.get(ME, headers=bearer(keys, kid=f"unknown-{i}")) for i in range(8))
+            )
+        assert all(response.status_code == 401 for response in responses)
+
+    await burst()
     assert len(requests) == 1
+    now += 29
+    await burst()
+    assert len(requests) == 1
+    now += 1
+    await burst()
+    assert len(requests) == 2
 
 
 async def test_cache_expiry_and_failed_refresh(local, keys, monkeypatch):

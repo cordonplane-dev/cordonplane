@@ -4,7 +4,7 @@ import json
 import os
 import secrets
 from contextlib import asynccontextmanager
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 import httpx
@@ -12,6 +12,8 @@ import pytest
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from evals.offline_gateway import TENANT, offline_gateway
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from pydantic import SecretStr, ValidationError
 from scripts import rotate_vault_keys as cli
 
@@ -279,6 +281,48 @@ def legacy(encoded, aad, raw):
         + second
         + AESGCM(dek).encrypt(second, raw.encode(), aad)
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resource", ["provider", "siem"])
+@settings(max_examples=16, deadline=None, derandomize=True)
+@given(
+    ids=st.lists(st.uuids(), min_size=4, max_size=4, unique=True),
+    raw=st.text(
+        alphabet=st.characters(min_codepoint=33, max_codepoint=126),
+        min_size=12,
+        max_size=64,
+    ),
+)
+async def test_envelope_properties(resource, ids, raw):
+    tenant, other, record, different = ids
+    master = secrets.token_urlsafe(32)
+    cfg = Settings.model_construct(master_encryption_key=SecretStr(master))
+    if resource == "provider":
+        ctx = vault.context(tenant, "openai")
+        mismatches = (vault.context(other, "openai"), vault.context(tenant, "anthropic"))
+    else:
+        ctx = binding(tenant, record)
+        mismatches = (binding(other, record), binding(tenant, different))
+    with patch.object(vault, "get_settings", return_value=cfg):
+        v1 = {
+            "sealed": legacy(master, ctx.legacy(), raw),
+            "wrapped_dek": None,
+            "kek_id": None,
+            "kek_version": None,
+        }
+        v2 = await vault.seal_bound(ctx, SecretStr(raw))
+        for row in (v1, v2):
+            assert await vault.unseal_bound(ctx, row) == SecretStr(raw)
+            for wrong in mismatches:
+                with pytest.raises(InvalidTag):
+                    await vault.unseal_bound(wrong, row)
+            tag_length = 16
+            for index in (-tag_length - 1, -1):
+                damaged = bytearray(row["sealed"])
+                damaged[index] ^= 1
+                with pytest.raises(InvalidTag):
+                    await vault.unseal_bound(ctx, {**row, "sealed": bytes(damaged)})
 
 
 @pytest.mark.asyncio
