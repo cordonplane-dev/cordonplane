@@ -42,7 +42,7 @@ variable "repo_url" {
 
 variable "repo_ref" {
   type    = string
-  default = "v1.1.0"
+  default = "v1.2.0"
   validation {
     condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9._/-]*$", var.repo_ref))
     error_message = "Provide a trusted ref or commit SHA."

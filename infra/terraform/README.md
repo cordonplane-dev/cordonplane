@@ -15,7 +15,7 @@ terraform validate
 terraform plan -out=review.tfplan
 ```
 
-Replace the sample domain, key pair name and documentation-only SSH CIDR with your actual DNS name, EC2 key pair name and operator IPv4 address with /32. Use a compatible x86 instance. Set `repo_ref` to a reviewed commit SHA until the default `v1.1.0` tag is published. Keep credentials out of URLs, variables and cloud-init. The checkout must be readable anonymously. For a private repository, use a trusted readable mirror or complete the fetch on the host with separately managed, short-lived read access. Verify the checkout before starting anything as root.
+Replace the sample domain, key pair name and documentation-only SSH CIDR with your actual DNS name, EC2 key pair name and operator IPv4 address with /32. Use a compatible x86 instance. The default `repo_ref` is the published `v1.2.0` tag. To pin a specific commit, use a reviewed SHA. Keep credentials out of URLs, variables and cloud-init. The checkout must be readable anonymously. For a private repository, use a trusted readable mirror or complete the fetch on the host with separately managed, short-lived read access. Verify the checkout before starting anything as root.
 
 Review the plan and authorize provisioning separately. The [CI workflow](../../.github/workflows/terraform-ci.yml) runs formatting, backend-free initialization and validation only. It has no cloud credentials. It cannot verify subnet routing, checkout access, bootstrap success, available memory or TLS issuance.
 

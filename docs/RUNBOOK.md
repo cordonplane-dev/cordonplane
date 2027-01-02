@@ -85,7 +85,7 @@ Connect the `demo-admin` Admin key to the console. Enter the `demo` Agent key, t
 
 ## Tenant access and policy rollout
 
-1. On the [v1.1.0 EC2 host](../infra/terraform/README.md), check cloud-init, the service and HTTPS readiness before onboarding. Keep DNS pointed at the current public IP. Run migrations from a separate trusted workstation.
+1. On the [v1.2.0 EC2 host](../infra/terraform/README.md), check cloud-init, the service and HTTPS readiness before onboarding. Keep DNS pointed at the current public IP. Run migrations from a separate trusted workstation.
 2. Use a tenant admin key to configure `POST /v1/admin/oidc` with `issuer_url`, `jwks_uri`, `audience`, `role_claim` and `role_mapping_json`. Map issuer-controlled group names to `viewer`, `operator` or `admin`. Verify RS256 or ES256 tokens have a key ID and signed `tenant_id` UUID, issuer, audience, subject, expiry and not-before claims. Use the [API contract](contracts/gateway-v1.yaml) for exact field names.
 3. In Connect admin, paste the OIDC bearer token and verify the badge and `GET /v1/admin/me`. A viewer can list policies, an operator can also review holds and an admin can change configuration. Check unmapped groups return 403. If access breaks, use the retained admin key to disable the provider with `PATCH /v1/admin/oidc/{id}` and `{"is_active":false}`.
 4. Use [GitOps](GITOPS.md) to validate locally, review the tenant plan and apply from a trusted runner. Confirm a second plan shows no changes. Keep pruning disabled unless the bundle owns all tenant policies. The CLI expects an origin, so use a trusted direct gateway origin or a dedicated proxy that forwards `/v1/`. Caddy's console `/api` prefix is not accepted by this CLI.

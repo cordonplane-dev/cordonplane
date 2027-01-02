@@ -22,9 +22,9 @@ The operator tested a synthetic reader against the loopback sandbox. The gateway
 
 Keep the [starter bundle](../examples/policies/starter-bundle.yaml) unapplied on this tenant. The reviewed plan proposed three additional rules. The existing reader's display name also needs a reviewed transition before it can be managed by the [GitOps CLI](GITOPS.md).
 
-## v1.1.0 deployment choices
+## v1.2.0 deployment choices
 
-The [AWS Terraform blueprint](../infra/terraform/README.md) prepares the host for Path B. Complete the private environment handoff and DNS setup before starting Caddy. Use a reviewed commit until the release tag exists. The optional instance profile does not supply credentials to the current gateway client.
+The [AWS Terraform blueprint](../infra/terraform/README.md) prepares the host for Path B. Complete the private environment handoff and DNS setup before starting Caddy. Use the published `v1.2.0` tag or a reviewed commit. The optional instance profile does not supply credentials to the current gateway client.
 
 Keep an admin key available while configuring [OIDC roles](RUNBOOK.md#tenant-access-and-policy-rollout). Verify the signed tenant claim and role mapping before enabling operator access. Run the [GitOps plan](GITOPS.md) against the intended tenant before applying policies. For AWS vault wrapping, configure the regional key and signing credentials following the [rotation procedure](RUNBOOK.md#rotate-secrets). Preserve local read keys until every legacy row and backup is accounted for.
 

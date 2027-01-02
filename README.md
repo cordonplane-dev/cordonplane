@@ -1,4 +1,4 @@
-# CordonPlane v1.1.0
+# CordonPlane v1.2.0
 
 **A multi-tenant security gateway for AI agents, tools and language models.** CordonPlane checks who is calling, what the tenant permits and how much the request could cost before it contacts an upstream service.
 
